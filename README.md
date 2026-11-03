@@ -47,8 +47,40 @@ MCU：nRF52811-QFAA（ARM Cortex-M4F，Flash 192 KB / **SRAM 仅 24 KB**）
 | BUSY | P0.03 | active low |
 | BAT ADC | P0.02 | 电池电压采样 |
 | Status LED | P0.11 | **高电平点亮** |
+| **nRESET（芯片复位）** | **P0.21** | 低有效，**必须外部上拉**；由 UICR 启用，见下节 |
 
 > **LED 极性是易错点。** 代码统一用 `gpio_pin_set_dt()`（逻辑电平接口），因此设备树必须声明 `GPIO_ACTIVE_HIGH`。若误写 `GPIO_ACTIVE_LOW`，Zephyr 会翻转物理电平，表现为「该亮的时候灭、该灭的时候亮」——整张行为表整体取反，极难一眼看出。详见 `boards/my_nrf52811/my_nrf52811.dts` 中的注释。
+
+### P0.21 nRESET（芯片硬件复位）
+
+nRF52811 的复位脚**固定是 P0.21**（nRF52820/52833/52840 才是 P0.18）。默认它是普通 GPIO，需要在设备树的 UICR 节点显式启用：
+
+```dts
+&uicr {
+    gpio-as-nreset;
+};
+```
+
+传导链路（已逐层验证）：
+
+```
+dts 属性 → devicetree_generated.h 里 DT_N_S_soc_S_uicr_..._P_gpio_as_nreset=1
+        → CMake 派生 -DNRF_CONFIG_GPIO_AS_PINRESET
+        → MDK system_nrf52.c 的 SystemInit()
+        → 启动时把 RESET_PIN=21 写入 UICR.PSELRESET[0]/[1]
+        → NVIC_SystemReset() 自动重启一次，重启后 P0.21 = nRESET
+```
+
+启用该属性后固件 FLASH 增加约 96 B（就是 `SystemInit()` 里写 UICR 的那段代码）。
+
+**四个必须知道的副作用：**
+
+1. **UICR 是一次性可编程的**，写入后无法用软件改回，只能全片擦除 UICR（`nrfjprog --eraseall` / `west flash --erase`）才能取消。
+2. P0.21 被永久保留给 nRESET，**不能再当 GPIO 用**（当前板子该脚空闲，无冲突）。
+3. **硬件必须有外部上拉电阻**。nRESET 低有效，引脚悬空会被干扰拉低导致芯片反复复位、完全起不来。
+4. 首次烧录后芯片会**自动复位一次**（MDK 写完 UICR 主动触发），属预期行为，日志里 `RESETREAS` 会相应变化，不要误判为跑飞了。
+
+> 烧录前若芯片的 UICR 已被写过其它值，建议先 `--erase`/`--eraseall` 擦一次，否则新值可能写不进去。
 
 ### SRAM 很紧张
 
@@ -197,7 +229,9 @@ LED 显示层原来只在「模式发生变化」时才排工作项写引脚，�
 
 ## 电源管理
 
-**当前为「常驻」策略，不会进入 System OFF。** 这块 PCB 没有唤醒按键，一旦进 System OFF 就再也叫不醒了，所以 `app_power_init()` 里明确禁用了深度休眠，只启动慢速广播（间隔 2 秒）。若后续硬件加了唤醒按键，可在此处放开。
+**当前为「常驻」策略，不会进入 System OFF。** 这块 PCB 没有 GPIO 唤醒按键，一旦进 System OFF 就再也叫不醒了，所以 `app_power_init()` 里明确禁用了深度休眠，只启动慢速广播（间隔 2 秒）。若后续硬件加了唤醒按键，可在此处放开。
+
+> 注意：P0.21 的 nRESET 是**复位**输入，不是唤醒引脚——拉低会让芯片从头启动，不会恢复到休眠前的现场。它解决了"死机后手动重启"，但不改变上面的 System OFF 策略。
 
 其它行为：
 

@@ -11,6 +11,8 @@
  *   BUSY:    P0.03
  * Status LED:
  *   LED:     P0.11, active high（高电平点亮）
+ * Chip reset:
+ *   nRESET:  P0.21（UICR.PSELRESET，低电平复位；需外部上拉）
  */
 
 /dts-v1/;
@@ -57,6 +59,22 @@
 
 &reg {
 	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+/* 启用 P0.21 的芯片 nRESET 功能（nRF52811 的复位脚固定为 P0.21）。
+ *
+ * Zephyr 由本属性派生 NRF_CONFIG_GPIO_AS_PINRESET，MDK SystemInit() 在启动时
+ * 检查 UICR.PSELRESET：若尚未连接，则写入 21 并触发一次 NVIC_SystemReset()，
+ * 重启后 P0.21 即为低有效的硬件复位输入。
+ *
+ * 注意：
+ *  1. 这是 UICR（一次性可编程）写入，只能全片擦除 UICR 才能取消；
+ *  2. 启用后 P0.21 永久保留给 nRESET，不能再作为 GPIO 使用；
+ *  3. 硬件上必须有外部上拉，悬空会导致芯片被意外复位、无法启动；
+ *  4. 首次烧录后芯片会自动复位一次，属预期行为。
+ */
+&uicr {
+	gpio-as-nreset;
 };
 
 &gpiote {
