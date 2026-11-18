@@ -468,6 +468,12 @@ static void epd_work_handler(struct k_work *work)
 
 static void schedule_adv_restart(void)
 {
+	/* 自动关机流程中不允许重新拉起广播，否则断开回调会抵消关机动作。 */
+	if (app_power_shutdown_pending()) {
+		LOG_INF("shutdown pending: skip advertising restart");
+		return;
+	}
+
 	adv_restart_left = ADV_RESTART_MAX_ATTEMPTS;
 	(void)k_work_schedule(&adv_restart_work, K_MSEC(ADV_RESTART_DELAY_MS));
 }
@@ -477,6 +483,11 @@ static void adv_restart_work_handler(struct k_work *work)
 	int err;
 
 	ARG_UNUSED(work);
+
+	if (app_power_shutdown_pending()) {
+		adv_restart_left = 0U;
+		return;
+	}
 
 	/* 已被新连接占用则无需广播 */
 	if (epd_conn != NULL) {

@@ -3,13 +3,24 @@
 #ifndef APP_CONFIG_H_
 #define APP_CONFIG_H_
 
-/* Always-resident power: this PCB revision has no wake button, so
- * System OFF is intentionally not used and the device keeps running.
+/* Auto power-off power policy: 5 minutes after boot the firmware stops BLE
+ * and enters System OFF. P0.21 is the nRESET input, so pressing the button
+ * performs a full reset and starts a fresh 5-minute window.
  */
-#define POWER_MODE_SLOW_ADVERTISING 0
+#define POWER_MODE_AUTO_SYSTEM_OFF 0
 
 #ifndef APP_POWER_MODE
-#define APP_POWER_MODE POWER_MODE_SLOW_ADVERTISING
+#define APP_POWER_MODE POWER_MODE_AUTO_SYSTEM_OFF
+#endif
+
+/* Fixed deadline from boot; BLE activity does not restart this timer. */
+#ifndef POWER_AUTO_OFF_TIMEOUT_MS
+#define POWER_AUTO_OFF_TIMEOUT_MS (5U * 60U * 1000U)
+#endif
+
+/* Grace period after disconnect/stop before asserting System OFF. */
+#ifndef POWER_SYSTEM_OFF_SETTLE_MS
+#define POWER_SYSTEM_OFF_SETTLE_MS 100U
 #endif
 
 #ifndef APP_BLE_DEVICE_NAME

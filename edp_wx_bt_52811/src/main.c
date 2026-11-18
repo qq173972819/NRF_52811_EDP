@@ -62,8 +62,8 @@ int main(void)
 		return err;
 	}
 
-	/* Stay resident: this PCB revision has no wake button, never enter
-	 * System OFF. Idle in the kernel tickless sleep while advertising.
+	/* app_power_init() arms the fixed 5-minute auto power-off timer;
+	 * pressing P0.21 nRESET starts a fresh window after full reset.
 	 */
 	while (true) {
 		k_sleep(K_FOREVER);
