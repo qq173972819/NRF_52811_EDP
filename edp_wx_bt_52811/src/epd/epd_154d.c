@@ -199,6 +199,158 @@ int epd_154d_abort(void)
 	return epd_154d_core_sleep(&epd_core);
 }
 
+enum test_pattern_color {
+	TEST_COLOR_BLACK = 0x00U,
+	TEST_COLOR_WHITE = 0x01U,
+	TEST_COLOR_YELLOW = 0x02U,
+	TEST_COLOR_RED = 0x03U,
+};
+
+#define TEST_SQUARE_SIZE 32U
+#define TEST_SQUARE_GAP 16U
+#define TEST_SQUARE_X0 12U
+#define TEST_SQUARE_Y0 44U
+#define TEST_SQUARE_COUNT 4U
+
+#define TEST_FONT_WIDTH 5U
+#define TEST_FONT_HEIGHT 7U
+#define TEST_FONT_ADVANCE 6U
+#define TEST_FONT_SCALE 3U
+#define TEST_TEXT_X 29U
+#define TEST_TEXT_Y 112U
+
+static const char test_text[] = "XiaoWuAI";
+
+static const uint8_t font_x[TEST_FONT_HEIGHT] = {
+	0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11,
+};
+static const uint8_t font_i[TEST_FONT_HEIGHT] = {
+	0x04, 0x00, 0x0C, 0x04, 0x04, 0x04, 0x0E,
+};
+static const uint8_t font_a[TEST_FONT_HEIGHT] = {
+	0x00, 0x00, 0x0E, 0x01, 0x0F, 0x11, 0x0F,
+};
+static const uint8_t font_o[TEST_FONT_HEIGHT] = {
+	0x00, 0x00, 0x0E, 0x11, 0x11, 0x11, 0x0E,
+};
+static const uint8_t font_W[TEST_FONT_HEIGHT] = {
+	0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11,
+};
+static const uint8_t font_u[TEST_FONT_HEIGHT] = {
+	0x00, 0x00, 0x11, 0x11, 0x11, 0x13, 0x0D,
+};
+static const uint8_t font_A[TEST_FONT_HEIGHT] = {
+	0x0E, 0x11, 0x11, 0x1F, 0x11, 0x11, 0x11,
+};
+static const uint8_t font_I[TEST_FONT_HEIGHT] = {
+	0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F,
+};
+
+static const uint8_t *test_font_glyph(char ch)
+{
+	switch (ch) {
+	case 'X':
+		return font_x;
+	case 'i':
+		return font_i;
+	case 'a':
+		return font_a;
+	case 'o':
+		return font_o;
+	case 'W':
+		return font_W;
+	case 'u':
+		return font_u;
+	case 'A':
+		return font_A;
+	case 'I':
+		return font_I;
+	default:
+		return NULL;
+	}
+}
+
+static bool test_text_pixel(uint32_t x, uint32_t y)
+{
+	const uint32_t glyph_height = TEST_FONT_HEIGHT * TEST_FONT_SCALE;
+	const uint32_t advance_px = TEST_FONT_ADVANCE * TEST_FONT_SCALE;
+	const uint32_t text_len = sizeof(test_text) - 1U;
+	uint32_t local_x;
+	uint32_t local_y;
+	uint32_t char_index;
+	uint32_t glyph_x;
+	uint32_t glyph_y;
+	const uint8_t *glyph;
+
+	if ((x < TEST_TEXT_X) || (y < TEST_TEXT_Y)) {
+		return false;
+	}
+
+	local_x = x - TEST_TEXT_X;
+	local_y = y - TEST_TEXT_Y;
+	if ((local_y >= glyph_height) || (local_x >= (text_len * advance_px))) {
+		return false;
+	}
+
+	char_index = local_x / advance_px;
+	if (char_index >= text_len) {
+		return false;
+	}
+
+	glyph_x = (local_x % advance_px) / TEST_FONT_SCALE;
+	glyph_y = local_y / TEST_FONT_SCALE;
+	if ((glyph_x >= TEST_FONT_WIDTH) || (glyph_y >= TEST_FONT_HEIGHT)) {
+		return false;
+	}
+
+	glyph = test_font_glyph(test_text[char_index]);
+	if (glyph == NULL) {
+		return false;
+	}
+
+	return ((glyph[glyph_y] >> (TEST_FONT_WIDTH - 1U - glyph_x)) & 0x01U) != 0U;
+}
+
+static uint8_t test_pattern_color_at(uint32_t x, uint32_t y)
+{
+	static const uint8_t square_colors[TEST_SQUARE_COUNT] = {
+		TEST_COLOR_BLACK,
+		TEST_COLOR_WHITE,
+		TEST_COLOR_RED,
+		TEST_COLOR_YELLOW,
+	};
+
+	for (uint32_t i = 0U; i < TEST_SQUARE_COUNT; i++) {
+		const uint32_t x0 = TEST_SQUARE_X0 +
+				    (i * (TEST_SQUARE_SIZE + TEST_SQUARE_GAP));
+		const uint32_t x1 = x0 + TEST_SQUARE_SIZE;
+		const uint32_t y0 = TEST_SQUARE_Y0;
+		const uint32_t y1 = y0 + TEST_SQUARE_SIZE;
+
+		if ((x >= x0) && (x < x1) && (y >= y0) && (y < y1)) {
+			const bool border = (x == x0) || (x == (x1 - 1U)) ||
+					    (y == y0) || (y == (y1 - 1U));
+
+			return border ? TEST_COLOR_BLACK : square_colors[i];
+		}
+	}
+
+	if (test_text_pixel(x, y)) {
+		return TEST_COLOR_BLACK;
+	}
+
+	return TEST_COLOR_WHITE;
+}
+
+static void test_pattern_set_pixel(uint8_t *row, uint32_t x, uint8_t color)
+{
+	const size_t index = x / 4U;
+	const uint8_t shift = 6U - ((x % 4U) * 2U);
+
+	row[index] &= (uint8_t)~(0x03U << shift);
+	row[index] |= (uint8_t)(color << shift);
+}
+
 static int epd_show_test_pattern_inner(void)
 {
 	/* A full 10 KB frame buffer would overflow the task stack and, as a
@@ -221,19 +373,8 @@ static int epd_show_test_pattern_inner(void)
 		memset(row, 0x55, sizeof(row));
 
 		for (uint32_t x = 0U; x < EPD_154D_WIDTH; x++) {
-			uint8_t color;
-
-			if (y < (EPD_154D_HEIGHT / 2U)) {
-				color = (x < (EPD_154D_WIDTH / 2U)) ? 0x00 : 0x01;
-			} else {
-				color = (x < (EPD_154D_WIDTH / 2U)) ? 0x02 : 0x03;
-			}
-
-			const size_t index = x / 4U;
-			const uint8_t shift = 6U - ((x % 4U) * 2U);
-
-			row[index] &= (uint8_t)~(0x03U << shift);
-			row[index] |= (uint8_t)(color << shift);
+			test_pattern_set_pixel(row, x,
+					       test_pattern_color_at(x, y));
 		}
 
 		result = epd_154d_write_image(row, sizeof(row));

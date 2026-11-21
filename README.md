@@ -108,7 +108,7 @@ west flash
 - `zephyr.hex` —— J-Link / nRF Programmer 直接烧
 - `zephyr.bin` —— Bootloader / 量产烧录用
 
-参考资源占用（会随代码变动）：`FLASH 141452 B (71.95%)`、`RAM 24008 B (97.69%)`。
+参考资源占用（会随代码变动）：`FLASH 141892 B (72.17%)`、`RAM 24008 B (97.69%)`。
 
 自定义 board 位于项目的 `boards/` 目录，Zephyr 会自动把 `<app>/boards` 加入 board root，所以 `-b my_nrf52811` 能直接找到，**无需手动设置 `BOARD_ROOT`**。
 
@@ -201,6 +201,10 @@ python -m http.server 8000
 - 每块带 CRC16，**校验失败的块会被丢弃但会话继续**
 - 主机传完后用 `0x32 QUERY_STATUS` 查询缺失块 bitmap（64 字节），补发缺失块
 - 全部收齐后固件自动调用 `REFRESH` 刷屏
+
+## 上电测试图
+
+上电自检会在 200×200 屏幕上绘制白色背景，上方横排黑、白、红、黄四个 `32×32` 方块，方块间隔 `16 px`，每个方块带 `1 px` 黑色边框；下方居中显示黑色 `XiaoWuAI`。文字由固件内置 `5×7` 点阵放大 3 倍生成，无需额外字库或整屏缓冲区。
 
 ## LED 状态含义
 
