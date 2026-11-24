@@ -29,9 +29,17 @@
 #include "power/app_power.h"
 #include "protocol/epd_protocol.h"
 
+#ifdef CONFIG_APP_OTA
+#include "ota/app_ota.h"
+#endif
+
 LOG_MODULE_REGISTER(app_ble_epd, CONFIG_LOG_DEFAULT_LEVEL);
 
+#ifdef CONFIG_APP_OTA
+#define FIRMWARE_VERSION 0x21U /* 0x20 CRC 块传图 + 0x21 BLE OTA */
+#else
 #define FIRMWARE_VERSION 0x20U /* 支持 0x31 CRC 块传图（>= 0x20） */
+#endif
 
 /* 屏幕被别处占用时的重排间隔（上电自检期间蓝牙可能已连接） */
 #define EPD_BUSY_RETRY_MS 50U
@@ -297,6 +305,14 @@ static ssize_t epd_rx_write_cb(struct bt_conn *conn,
 		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
 	}
 
+#ifdef CONFIG_APP_OTA
+	/* 0x40..0x44 为 BLE OTA 命令，走独立状态机，不进入屏幕协议。 */
+	if (packet[0] >= APP_OTA_CMD_START && packet[0] <= APP_OTA_CMD_ABORT) {
+		(void)app_ota_handle_rx(conn, packet, len);
+		return len;
+	}
+#endif
+
 	result = epd_protocol_handle(&epd_transfer_state, packet, len,
 				     &payload, &payload_length, &action);
 	if (result < 0) {
@@ -561,6 +577,9 @@ static void epd_disconnected(struct bt_conn *conn, uint8_t reason)
 	app_led_set_connected(false);
 	app_led_set_receiving(false);
 	k_work_cancel_delayable(&epd_param_work);
+#ifdef CONFIG_APP_OTA
+	app_ota_on_disconnect();
+#endif
 	/* 断开事件必须直接可见（RTT DROP 模式下 LOG 后端可能丢弃输出） */
 	printk("disconnected addr=%s reason=0x%02x\n", addr, reason);
 
@@ -718,6 +737,14 @@ int app_ble_epd_init(void)
 	adv_restart_left = 0U;
 	epd_transfer_reset(&epd_transfer_state);
 	memset(&epd_pending, 0, sizeof(epd_pending));
+
+#ifdef CONFIG_APP_OTA
+	err = app_ota_init(notify_tx);
+	if (err != 0) {
+		LOG_ERR("OTA init failed: %d", err);
+		return err;
+	}
+#endif
 
 	return start_advertising_internal(BLE_SLOW_ADV_INTERVAL_MS);
 }

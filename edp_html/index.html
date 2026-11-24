@@ -40,6 +40,17 @@
         </div>
         <div class="log-container" id="log"></div>
     </fieldset>
+    <fieldset id="otaFieldset">
+        <legend>固件升级</legend>
+        <div class="flex-container">
+            <div class="flex-group">
+                <label for="firmwareFile">固件文件:</label>
+                <input id="firmwareFile" type="file" accept=".bin,application/octet-stream">
+                <button id="otabutton" type="button" class="primary" onclick="startFirmwareUpgrade()" disabled>固件升级</button>
+                <span>仅 nRF52832 OTA 固件支持；请选择构建产物 zephyr.signed.bin</span>
+            </div>
+        </div>
+    </fieldset>
     <!-- 新增：APP模式切换与A/B面选择 -->
     <fieldset id="appModeFieldset">
         <legend>设备模式</legend>
@@ -505,7 +516,8 @@
 <script type="text/javascript" src="js/lz77.js?v=20260202"></script>
 <script type="text/javascript" src="js/epd_format.js?v=20251109"></script>
 <script type="text/javascript" src="js/app_protocol.js?v=20260131_2"></script>
-<script type="text/javascript" src="js/main.js?v=20260131_4"></script>
+<script type="text/javascript" src="js/ota_transfer.js?v=20261124"></script>
+<script type="text/javascript" src="js/main.js?v=20261124"></script>
 <script type="text/javascript">
 function checkDebugModeDo(value) {
     const link = document.getElementById('debug-toggle');

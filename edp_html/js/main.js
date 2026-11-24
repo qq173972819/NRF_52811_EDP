@@ -20,6 +20,7 @@ const APP_VERSION = '2.1.0';
 const APP_BUILD_DATE = '2026-03-31';
 
 let ditherBrightness = 1.0;    // 亮度系数
+let otaBusy = false;           // BLE OTA 升级进行中
 
 // 蓝牙命令定义（与固件保持一致）
 const EpdCmd = {
@@ -778,10 +779,67 @@ function uploadDataArray() {
     fileInput.click();
 }
 
+// ==================== BLE OTA ====================
+async function startFirmwareUpgrade() {
+    if (appModeEnabled) {
+        alert('APP 协议设备暂不支持此 OTA 流程');
+        return;
+    }
+    if (!epdCharacteristic || !gattServer || !gattServer.connected) {
+        alert('请先连接设备');
+        return;
+    }
+    if (typeof OtaTransfer === 'undefined') {
+        alert('OTA 模块未加载，请刷新网页');
+        return;
+    }
+    if (appVersion < 0x21) {
+        alert('当前固件不支持 BLE OTA。请使用 nRF52832 OTA 固件（版本 >= 0x21）');
+        return;
+    }
+
+    const input = document.getElementById('firmwareFile');
+    const file = input && input.files && input.files[0];
+    if (!file) {
+        alert('请先选择固件文件 zephyr.signed.bin');
+        return;
+    }
+    if (!confirm(`确认升级固件？\n文件: ${file.name}\n大小: ${file.size} 字节\n\n升级过程中请不要断开蓝牙或关闭设备。`)) {
+        return;
+    }
+
+    otaBusy = true;
+    updateButtonStatus();
+    setStatus('固件升级准备中...');
+    OtaTransfer.setCharacteristics(epdCharacteristic);
+    OtaTransfer.setLogCallback(addLog);
+
+    try {
+        let lastLogged = -1;
+        await OtaTransfer.flash(file, (sent, total) => {
+            const percent = Math.floor((sent * 100) / total);
+            setStatus(`固件升级: ${sent}/${total} 块 (${percent}%)`);
+            if (percent >= lastLogged + 10 || sent === total) {
+                lastLogged = percent;
+                addLog(`[OTA] 进度 ${sent}/${total} (${percent}%)`);
+            }
+        });
+        setStatus('固件升级完成，设备正在重启');
+        addLog('✅ 固件升级完成，设备正在重启。请等待广播重新出现后连接。');
+    } catch (e) {
+        setStatus('固件升级失败');
+        addLog('❌ 固件升级失败: ' + (e && e.message ? e.message : e));
+        alert('固件升级失败: ' + (e && e.message ? e.message : e));
+    } finally {
+        otaBusy = false;
+        updateButtonStatus();
+    }
+}
+
 // ==================== UI 辅助 ====================
 function updateButtonStatus(forceDisabled = false) {
     const connected = gattServer && gattServer.connected;
-    const disabled = forceDisabled || !connected ? 'disabled' : null;
+    const disabled = forceDisabled || !connected || otaBusy ? 'disabled' : null;
     document.getElementById("reconnectbutton").disabled = (gattServer && gattServer.connected) ? 'disabled' : null;
     document.getElementById("sendcmdbutton").disabled = disabled;
     document.getElementById("calendarmodebutton").disabled = disabled;
@@ -792,9 +850,23 @@ function updateButtonStatus(forceDisabled = false) {
     document.getElementById("syncholidaybutton").disabled = disabled;
     const testBtn = document.querySelector('button[onclick="syncAndShowCalendar()"]');
     if(testBtn) testBtn.disabled = disabled;
+    updateOtaUi();
+}
+
+function updateOtaUi() {
+    const btn = document.getElementById('otabutton');
+    const file = document.getElementById('firmwareFile');
+    const connected = !!(gattServer && gattServer.connected && epdCharacteristic);
+    const supported = !appModeEnabled && appVersion >= 0x21 &&
+        typeof OtaTransfer !== 'undefined';
+    const enable = connected && supported && !otaBusy;
+    if (btn) btn.disabled = enable ? null : 'disabled';
+    if (file) file.disabled = otaBusy ? 'disabled' : null;
 }
 
 function disconnect() {
+    otaBusy = false;
+    if (typeof OtaTransfer !== 'undefined') OtaTransfer.reset();
     updateButtonStatus();
     resetVariables();
     addLog('已断开连接.');
@@ -966,6 +1038,11 @@ async function connect() {
             addLog("  通知已开启");
             await sleep(50);
             appModeEnabled = false;
+            if (typeof OtaTransfer !== 'undefined') {
+                OtaTransfer.setCharacteristics(epdCharacteristic);
+                OtaTransfer.setLogCallback(addLog);
+                OtaTransfer.reset();
+            }
             addLog("📡 协议模式: 网页模式");
         } catch (e) {
             addLog("Web 协议识别失败，尝试 APP 协议...");
@@ -989,6 +1066,7 @@ async function connect() {
                     addLog("  通知开启失败（不影响写操作）: "+e2.message);
                 }
                 appModeEnabled = true;
+                if (typeof OtaTransfer !== 'undefined') OtaTransfer.reset();
                 addLog("📡 协议模式: APP 模式");
 
                 if (typeof AppProtocol !== 'undefined') {
@@ -1084,6 +1162,13 @@ function handleNotify(value, idx) {
     }
 
     // ========== 以下仅 Web 协议 ==========
+    // BLE OTA 状态 / 块确认
+    if (typeof OtaTransfer !== 'undefined' &&
+        data.length >= 1 && (data[0] === 0xB0 || data[0] === 0xB1)) {
+        OtaTransfer.handleNotification(data);
+        return;
+    }
+
     // CRC 传输处理
     if (data.length >= 1 && (data[0] === 0xA0 || data[0] === 0xA1)) {
         if (typeof BleTransfer !== 'undefined') BleTransfer.handleNotification(value);

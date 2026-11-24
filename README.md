@@ -1,18 +1,21 @@
 # NRF_52811_EDP
 
-nRF52811 + Web Bluetooth 的墨水屏显示方案。设备端跑 Zephyr RTOS，通过 BLE GATT 接收图片数据刷到 1.54 寸四色墨水屏；网页端为纯前端 Web BLE 上位机，无需安装 App，Chrome/Edge 打开即用。
+nRF52811 / nRF52832 + Web Bluetooth 的墨水屏显示方案。设备端跑 Zephyr RTOS，通过 BLE GATT 接收图片数据刷到 1.54 寸四色墨水屏；网页端为纯前端 Web BLE 上位机，无需安装 App，Chrome/Edge 打开即用。nRF52832 目标额外支持 BLE OTA；nRF52811 因 Flash 容量限制保持无 Bootloader 的直接运行方式。
 
 ```
-浏览器(Web BLE) ──BLE GATT──> nRF52811 ──SPI──> GDEM0154F51H 1.54" 四色屏
-                                  └──> 状态 LED(P0.11)
+浏览器(Web BLE) ──BLE GATT──> nRF52811 / nRF52832 ──SPI──> GDEM0154F51H 1.54" 四色屏
+                                      ├──> 状态 LED(P0.11)
+                                      └──> [仅 52832] MCUboot + OTA 升级槽
 ```
 
 ## 目录结构
 
 | 路径 | 说明 |
 |---|---|
-| `edp_wx_bt_52811/` | Zephyr 固件源码（含自定义 board） |
+| `edp_wx_bt_52811/` | Zephyr 固件源码（含 nRF52811 / nRF52832 自定义 board） |
+| `edp_wx_bt_52811/sysbuild/sysbuild_52832.conf` | 仅 52832 构建使用的 MCUboot sysbuild 配置 |
 | `edp_html/` | Web BLE 上位机（纯静态页面） |
+| `edp_html/js/ota_transfer.js` | 网页端 BLE OTA 分块发送模块 |
 | `edp_html/v1.5/` | 上位机旧版，保留备查 |
 
 固件内部布局：
@@ -21,19 +24,25 @@ nRF52811 + Web Bluetooth 的墨水屏显示方案。设备端跑 Zephyr RTOS，�
 src/
   main.c                上电初始化与线程编排
   app_config.h          所有时间/阈值常量
-  ble/app_ble_epd.c     BLE 广播、GATT 服务、连接管理
+  ble/app_ble_epd.c     BLE 广播、GATT 服务、连接管理、OTA 命令分流
   protocol/epd_protocol.c  指令解析与块传输状态机
+  ota/app_ota.c         BLE OTA 状态机（仅 52832 编译）
   epd/epd_154d.c        屏幕驱动（复用 bsides 驱动核心）
   led/                  LED 显示层 + 状态策略层
   power/                空闲检测与系统休眠
   battery/              ADC 采样与低电告警
 boards/my_nrf52811/     自定义板级设备树与 Kconfig
+boards/my_nrf52832/     52832 自定义板级设备树（含 OTA 分区表）
 ```
 
 ## 硬件
 
-MCU：nRF52811-QFAA（ARM Cortex-M4F，Flash 192 KB / **SRAM 仅 24 KB**）
-屏幕：GoodDisplay GDEM0154F51H，1.54 寸，200×200，**四色**（黑/白/红/黄），SPI
+MCU：
+
+- nRF52811-QFAA（ARM Cortex-M4F，Flash 192 KB / **SRAM 仅 24 KB**，无 OTA）
+- nRF52832-QFAA（ARM Cortex-M4F，Flash 512 KB / SRAM 64 KB，支持 MCUboot BLE OTA）
+
+屏幕：GoodDisplay GDEM0154F51H，1.54 寸，200×200，**四色**（黑/白/红/黄），SPI。两颗芯片的屏幕、LED、ADC 引脚相同。
 
 ### 引脚连接
 
@@ -84,23 +93,24 @@ dts 属性 → devicetree_generated.h 里 DT_N_S_soc_S_uicr_..._P_gpio_as_nreset
 
 ### SRAM 很紧张
 
-nRF52811 只有 24 KB SRAM，当前占用约 **97.5%**。任何新增静态缓冲（尤其是 BLE TX buffer）前请先算内存预算。`prj.conf` 里的 `CONFIG_BT_BUF_ACL_TX_COUNT=3` 就是为此压低的值——副作用见「已知问题」。
+nRF52811 只有 24 KB SRAM，当前实测占用 **96.32%**。任何新增静态缓冲（尤其是 BLE TX buffer）前请先算内存预算。`prj.conf` 里的 `CONFIG_BT_BUF_ACL_TX_COUNT=3` 就是为此压低的值——副作用见「已知问题」。nRF52832 有 64 KB SRAM，OTA 状态机只在该目标编译。
 
 ## 编译与烧录
 
-环境：**nRF Connect SDK v3.3.0**（内含 Zephyr v4.3.99），工具链随 NCS 安装。
+环境：**nRF Connect SDK v3.3.0**（内含 Zephyr v4.3.99），工具链随 NCS 安装。下面的 `west` 命令需要在 west 工作区根目录执行（例如 `E:/ncs/v3.3.0`）；`<APP>` 表示本项目 `edp_wx_bt_52811` 的绝对路径。`BOARD_ROOT` 必须显式传入应用根目录。
+
+### nRF52811（无 OTA）
 
 ```bash
-cd edp_wx_bt_52811
-
 # 首次/全量构建（-p always 表示清除缓存重来）
-west build -b my_nrf52811 -p always .
+west build -b my_nrf52811/nrf52811 --sysbuild -p always -d <APP>/build <APP> \
+  -- -DBOARD_ROOT=<APP>
 
 # 增量构建
-west build -b my_nrf52811 .
+west build -d <APP>/build
 
 # 烧录（需接 J-Link）
-west flash
+west flash -d <APP>/build
 ```
 
 产物在 `build/edp_wx_bt_52811/zephyr/`：
@@ -108,9 +118,28 @@ west flash
 - `zephyr.hex` —— J-Link / nRF Programmer 直接烧
 - `zephyr.bin` —— Bootloader / 量产烧录用
 
-参考资源占用（会随代码变动）：`FLASH 141892 B (72.17%)`、`RAM 24008 B (97.69%)`。
+实测资源占用：`FLASH 141552 B (72.00%)`、`RAM 23672 B (96.32%)`。52811 不启用 Flash / OTA，不进入 MCUboot；网页端 OTA 按钮会保持禁用。
 
-自定义 board 位于项目的 `boards/` 目录，Zephyr 会自动把 `<app>/boards` 加入 board root，所以 `-b my_nrf52811` 能直接找到，**无需手动设置 `BOARD_ROOT`**。
+### nRF52832（支持 BLE OTA）
+
+```bash
+west build -b my_nrf52832/nrf52832 --sysbuild -p always -d <APP>/build_52832 <APP> \
+  -- -DBOARD_ROOT=<APP> -DSB_CONF_FILE=sysbuild/sysbuild_52832.conf
+
+# 首次烧录会同时写入 MCUboot 与初始 application
+west flash -d <APP>/build_52832
+```
+
+`sysbuild/sysbuild_52832.conf` 只由上面这条命令启用；根 `sysbuild.conf` 对两个目标都只关闭旧 partition manager。**不要把 MCUboot 配置写回根 `sysbuild.conf`**，否则 52811 也会进入 MCUboot 流程。
+
+实测资源占用：
+
+| 镜像 | FLASH | RAM |
+|---|---:|---:|
+| application | 150388 B / 245672 B (61.21%) | 25928 B / 64 KB (39.56%) |
+| MCUboot | 24308 B / 32 KB (74.18%) | 15336 B / 64 KB (23.40%) |
+
+OTA 升级包路径：`build_52832/edp_wx_bt_52811/zephyr/zephyr.signed.bin`。
 
 ### 调试日志
 
@@ -134,6 +163,8 @@ python -m http.server 8000
 ```
 
 然后在 Chrome / Edge（不支持 Firefox、Safari）点「连接」，选择 `NRF_EDP_xxxx`。
+
+若连接的是 nRF52832 OTA 固件（版本 `0x21`），页面下方「固件升级」区域会启用：选择 `zephyr.signed.bin` 后点「固件升级」即可分块升级，详见「BLE OTA」章节。
 
 ### 端侧参数
 
@@ -202,6 +233,55 @@ python -m http.server 8000
 - 主机传完后用 `0x32 QUERY_STATUS` 查询缺失块 bitmap（64 字节），补发缺失块
 - 全部收齐后固件自动调用 `REFRESH` 刷屏
 
+## BLE OTA（仅 nRF52832）
+
+nRF52832 OTA 固件的设备版本号是 `0x21`；nRF52811 仍是 `0x20`，没有 OTA 命令。网页只在「Web 协议 + 固件版本 ≥ 0x21 + 已连接」时启用「固件升级」按钮。
+
+### Flash 分区
+
+| 分区 | 起始 | 大小 | 用途 |
+|---|---:|---:|---|
+| `mcuboot` | `0x00000000` | 32 KB | MCUboot，overwrite-only、无密码学签名校验 |
+| `image-0` (`slot0`) | `0x00008000` | 240 KB | 当前运行 application |
+| `image-1` (`slot1`) | `0x00044000` | 240 KB | OTA 接收槽 |
+
+`SB_CONFIG_BOOT_SIGNATURE_TYPE_NONE=y` 表示关闭签名**校验**，但升级包仍必须是带 MCUboot 镜像头的 `zephyr.signed.bin`；普通 `zephyr.bin` 会被 MCUboot 拒绝。OTA 写入 `slot1`，`OTA_APPLY` 校验通过后调用 `boot_request_upgrade(1)` 并复位，再由 MCUboot 以 overwrite 模式把新镜像复制到 `slot0`。
+
+### 网页操作
+
+1. 用 nRF52832 OTA 固件启动设备，网页连接后日志应显示 `固件版本: 0x21`。
+2. 在「固件升级」区域选择 `build_52832/edp_wx_bt_52811/zephyr/zephyr.signed.bin`。
+3. 点「固件升级」。网页会请求 MTU 247，按 236 字节分块发送，等待每块 `0xB1` 确认。
+4. 全部块确认后发送 `0x43 OTA_APPLY`，设备校验 CRC32、标记升级并自动重启。
+5. 重新连接后可读取 TX 特征确认版本号已变为新固件的值。
+
+> 升级包最大 240 KiB；文件不足 4 字节倍数时网页会在尾部补 `0x00`，并把补齐后的内容一起算 CRC32。升级期间不要断开蓝牙、关闭网页或让设备进入 5 分钟自动关机。若中途失败，重新连接后再传一次即可——下次 `OTA_START` 会重新擦除整个 `slot1`。
+
+### 命令（写入 EPD RX 特征）
+
+| 命令 | 码 | 载荷格式 |
+|---|---|---|
+| OTA_START | `0x40` | `[size:4 LE][crc32:4 LE][flags:1]`，flags 当前为 0 |
+| OTA_BLOCK | `0x41` | `[block_id:2 LE][payload_len:2 LE][payload][crc16:2 LE]` |
+| OTA_STATUS | `0x42` | 无 |
+| OTA_APPLY | `0x43` | 无 |
+| OTA_ABORT | `0x44` | 无 |
+
+- 单块 payload 最大 **236 字节**，整包最大 **1024 块**；`OTA_BLOCK` 整包最长 243 字节，因此需要 MTU ≥ 246。
+- CRC16 为反射多项式 `0x8408`、初值 `0xFFFF`；CRC32 为 IEEE、反射多项式 `0xEDB88320`。
+- 设备按 `block_id * 236` 计算写入偏移，当前实现要求**按块号递增发送**；重复块可安全重传，乱序发送会导致整包 CRC32 校验失败。
+
+### 通知响应（TX 通知 / RX 镜像通知）
+
+| 响应 | 码 | 载荷 |
+|---|---|---|
+| 状态 | `0xB0` | `[state][result][received:2 LE][total:2 LE][image_size:4 LE]` |
+| 块确认 | `0xB1` | `[block_id:2 LE][ack]` |
+
+`state`：`0` 空闲、`1` 擦除中、`2` 接收中、`3` 应用中、`4` 错误。
+`result`：`0` 成功、`1` 长度错误、`2` 状态错误、`3` CRC 错误、`4` Flash 错误、`5` 忙、`6` 校验失败。
+`ack`：`0x01` 成功、`0x02` 块 CRC 错误、`0x03` 重复块、`0x04` 状态错误、`0x05` Flash 错误。
+
 ## 上电测试图
 
 上电自检会在 200×200 屏幕上绘制白色背景，上方横排黑、白、红、黄四个 `32×32` 方块，方块间隔 `16 px`，每个方块带 `1 px` 黑色边框；下方居中显示黑色 `XiaoWuAI`。文字由固件内置 `5×7` 点阵放大 3 倍生成，无需额外字库或整屏缓冲区。
@@ -252,7 +332,7 @@ LED 显示层原来只在「模式发生变化」时才排工作项写引脚，�
 
 **连接早期出现 3 次 `notify failed len=7 err=-12`（-ENOMEM）。**
 
-发生在 Web 端读完 246 字节 TX 特征、写入 `0x01` 之后，原因是 `CONFIG_BT_BUF_ACL_TX_COUNT=3` 的 TX buffer 池被瞬时占满。传图和刷新都能正常走完，暂不影响功能。**要修需要加大 buffer，但 SRAM 只剩 2.5%**，必须连内存预算一起评估，不要单独调这一个数。
+发生在 Web 端读完 246 字节 TX 特征、写入 `0x01` 之后，原因是 `CONFIG_BT_BUF_ACL_TX_COUNT=3` 的 TX buffer 池被瞬时占满。传图和刷新都能正常走完，暂不影响功能。**要修需要加大 buffer，但 52811 的 SRAM 只剩约 3.7%**，必须连内存预算一起评估，不要单独调这一个数。
 
 ## License
 

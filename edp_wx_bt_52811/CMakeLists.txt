@@ -18,6 +18,10 @@ target_sources(app PRIVATE
     src/protocol/epd_protocol.c
 )
 
+if(CONFIG_APP_OTA)
+    target_sources(app PRIVATE src/ota/app_ota.c)
+endif()
+
 target_include_directories(app PRIVATE
     src
 )
