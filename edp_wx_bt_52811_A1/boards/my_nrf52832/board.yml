@@ -1,0 +1,6 @@
+board:
+  name: my_nrf52832
+  full_name: Custom nRF52832 EPD Board
+  vendor: nordic
+  socs:
+    - name: nrf52832

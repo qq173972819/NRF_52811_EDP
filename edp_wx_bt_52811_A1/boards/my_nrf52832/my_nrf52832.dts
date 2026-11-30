@@ -1,0 +1,136 @@
+/*
+ * Custom nRF52832 board with GDEM0154F51H 1.54-inch 4-color EPD.
+ *
+ * EPD:
+ *   BAT ADC: P0.02
+ *   MOSI:    P0.08
+ *   CLK:     P0.07
+ *   CS:      P0.06
+ *   DC:      P0.05
+ *   RST:     P0.04
+ *   BUSY:    P0.03
+ * Status LED:
+ *   LED:     P0.11, active high（高电平点亮）
+ * Chip reset:
+ *   nRESET:  P0.21（UICR.PSELRESET，低电平复位；需外部上拉）
+ *
+ * Flash layout for MCUboot overwrite-only BLE OTA:
+ *   0x00000 - 0x07FFF  MCUboot (32 KiB)
+ *   0x08000 - 0x43FFF  Application slot 0 (240 KiB)
+ *   0x44000 - 0x7FFFF  Upgrade slot 1 (240 KiB)
+ */
+
+/dts-v1/;
+#include <nordic/nrf52832_qfaa.dtsi>
+#include <zephyr/dt-bindings/adc/adc.h>
+#include <zephyr/dt-bindings/adc/nrf-saadc.h>
+#include <zephyr/dt-bindings/gpio/gpio.h>
+#include <zephyr/dt-bindings/spi/spi.h>
+#include "my_nrf52832-pinctrl.dtsi"
+
+/ {
+	model = "Custom nRF52832 EPD Board";
+	compatible = "custom,my-nrf52832";
+
+	chosen {
+		zephyr,sram = &sram0;
+		zephyr,flash = &flash0;
+		zephyr,code-partition = &slot0_partition;
+	};
+
+	zephyr,user {
+		io-channels = <&adc 0>;
+	};
+
+	aliases {
+		led0 = &sysled;
+		epd0 = &epd154d;
+		bat-adc = &bat_adc;
+	};
+
+	leds {
+		compatible = "gpio-leds";
+
+		sysled: sys-led {
+			gpios = <&gpio0 11 GPIO_ACTIVE_HIGH>;
+			label = "STATUS LED";
+		};
+	};
+};
+
+&reg {
+	regulator-initial-mode = <NRF5X_REG_MODE_DCDC>;
+};
+
+&uicr {
+	gpio-as-nreset;
+};
+
+&gpiote {
+	status = "okay";
+};
+
+&gpio0 {
+	status = "okay";
+};
+
+&spi0 {
+	compatible = "nordic,nrf-spim";
+	status = "okay";
+	cs-gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+	pinctrl-0 = <&spi0_default>;
+	pinctrl-1 = <&spi0_sleep>;
+	pinctrl-names = "default", "sleep";
+
+	epd154d: epd@0 {
+		compatible = "gooddisplay,epd-154d";
+		reg = <0>;
+		spi-max-frequency = <2000000>;
+		dc-gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
+		busy-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
+		status = "okay";
+	};
+};
+
+&uart0 {
+	status = "disabled";
+};
+
+&adc {
+	status = "okay";
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	bat_adc: channel@0 {
+		reg = <0>;
+		zephyr,gain = "ADC_GAIN_1_6";
+		zephyr,reference = "ADC_REF_INTERNAL";
+		zephyr,acquisition-time = <ADC_ACQ_TIME_DEFAULT>;
+		zephyr,input-positive = <NRF_SAADC_AIN0>;
+		zephyr,resolution = <10>;
+	};
+};
+
+&flash0 {
+	partitions {
+		compatible = "fixed-partitions";
+		#address-cells = <1>;
+		#size-cells = <1>;
+
+		boot_partition: partition@0 {
+			label = "mcuboot";
+			reg = <0x00000000 0x00008000>;
+		};
+
+		slot0_partition: partition@8000 {
+			label = "image-0";
+			reg = <0x00008000 0x0003c000>;
+		};
+
+		slot1_partition: partition@44000 {
+			label = "image-1";
+			reg = <0x00044000 0x0003c000>;
+		};
+	};
+};

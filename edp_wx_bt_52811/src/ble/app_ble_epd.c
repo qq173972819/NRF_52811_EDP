@@ -41,9 +41,6 @@ LOG_MODULE_REGISTER(app_ble_epd, CONFIG_LOG_DEFAULT_LEVEL);
 #define FIRMWARE_VERSION 0x20U /* 支持 0x31 CRC 块传图（>= 0x20） */
 #endif
 
-/* 屏幕被别处占用时的重排间隔（上电自检期间蓝牙可能已连接） */
-#define EPD_BUSY_RETRY_MS 50U
-
 /* 128-bit UUID 存储顺序：小端（LSB first），即把标准 UUID 字符串的 16 字节
  * 整体倒序写入。示例 6275000X-d828-918d-fb46-b6c11c675aec 的 BE 字节为
  *   62 75 00 0X d8 28 91 8d fb 46 b6 c1 1c 67 5a ec
@@ -370,13 +367,6 @@ static ssize_t epd_tx_read_cb(struct bt_conn *conn,
 static void epd_work_handler(struct k_work *work)
 {
 	k_spinlock_key_t key;
-
-	/* 屏幕被主线程占用时（上电自检尚未结束）延后处理，避免两条路径
-	 * 同时驱动 SPI；工作项本身保留 pending，稍后自动重入。 */
-	if (epd_154d_is_busy()) {
-		(void)k_work_schedule(&epd_work, K_MSEC(EPD_BUSY_RETRY_MS));
-		return;
-	}
 
 	key = k_spin_lock(&epd_lock);
 	struct epd_pending pending = epd_pending;

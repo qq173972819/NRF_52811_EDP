@@ -48,14 +48,6 @@ int main(void)
 		return err;
 	}
 
-	/* 上电自检图案：也是一次屏幕刷新，完成后 LED 快闪 3 下再熄灭 */
-	err = epd_154d_show_test_pattern();
-	if (err != 0) {
-		LOG_ERR("EPD test pattern failed: %d", err);
-		return err;
-	}
-	app_led_refresh_flash();
-
 	err = app_power_init();
 	if (err != 0) {
 		LOG_ERR("Power init failed: %d", err);

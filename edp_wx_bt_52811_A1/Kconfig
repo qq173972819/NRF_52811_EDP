@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+
+config APP_OTA
+	bool "Custom BLE OTA over EPD RX characteristic"
+	depends on FLASH && FLASH_MAP && IMG_MANAGER
+	help
+	  Enable the custom OTA commands (0x40..0x44) that stream an MCUboot
+	  image into the secondary flash slot and request upgrade on apply.
+
+source "$ZEPHYR_BASE/Kconfig.zephyr"

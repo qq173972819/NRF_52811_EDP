@@ -12,8 +12,10 @@ nRF52811 / nRF52832 + Web Bluetooth 的墨水屏显示方案。设备端跑 Zeph
 
 | 路径 | 说明 |
 |---|---|
-| `edp_wx_bt_52811/` | Zephyr 固件源码（含 nRF52811 / nRF52832 自定义 board） |
+| `edp_wx_bt_52811/` | 1.54 寸（200×200）Zephyr 固件源码（含 nRF52811 / nRF52832 自定义 board） |
 | `edp_wx_bt_52811/sysbuild/sysbuild_52832.conf` | 仅 52832 构建使用的 MCUboot sysbuild 配置 |
+| `edp_wx_bt_52811_A0/` | 华为 A0 屏（768×552）固件工程，独立完整副本 |
+| `edp_wx_bt_52811_A1/` | 华为 A1 屏（768×552）固件工程，独立完整副本 |
 | `edp_html/` | Web BLE 上位机（纯静态页面） |
 | `edp_html/js/ota_transfer.js` | 网页端 BLE OTA 分块发送模块 |
 | `edp_html/v1.5/` | 上位机旧版，保留备查 |
@@ -93,7 +95,7 @@ dts 属性 → devicetree_generated.h 里 DT_N_S_soc_S_uicr_..._P_gpio_as_nreset
 
 ### SRAM 很紧张
 
-nRF52811 只有 24 KB SRAM，当前实测占用 **96.32%**。任何新增静态缓冲（尤其是 BLE TX buffer）前请先算内存预算。`prj.conf` 里的 `CONFIG_BT_BUF_ACL_TX_COUNT=3` 就是为此压低的值——副作用见「已知问题」。nRF52832 有 64 KB SRAM，OTA 状态机只在该目标编译。
+nRF52811 只有 24 KB SRAM，当前实测占用 **96.29%**。任何新增静态缓冲（尤其是 BLE TX buffer）前请先算内存预算。`prj.conf` 里的 `CONFIG_BT_BUF_ACL_TX_COUNT=3` 就是为此压低的值——副作用见「已知问题」。nRF52832 有 64 KB SRAM，OTA 状态机只在该目标编译。
 
 ## 编译与烧录
 
@@ -118,7 +120,7 @@ west flash -d <APP>/build
 - `zephyr.hex` —— J-Link / nRF Programmer 直接烧
 - `zephyr.bin` —— Bootloader / 量产烧录用
 
-实测资源占用：`FLASH 141552 B (72.00%)`、`RAM 23672 B (96.32%)`。52811 不启用 Flash / OTA，不进入 MCUboot；网页端 OTA 按钮会保持禁用。
+实测资源占用：`FLASH 140892 B (71.66%)`、`RAM 23664 B (96.29%)`。52811 不启用 Flash / OTA，不进入 MCUboot；网页端 OTA 按钮会保持禁用。
 
 ### nRF52832（支持 BLE OTA）
 
@@ -136,7 +138,7 @@ west flash -d <APP>/build_52832
 
 | 镜像 | FLASH | RAM |
 |---|---:|---:|
-| application | 150388 B / 245672 B (61.21%) | 25928 B / 64 KB (39.56%) |
+| application | 149740 B / 245672 B (60.95%) | 25928 B / 64 KB (39.56%) |
 | MCUboot | 24308 B / 32 KB (74.18%) | 15336 B / 64 KB (23.40%) |
 
 OTA 升级包路径：`build_52832/edp_wx_bt_52811/zephyr/zephyr.signed.bin`。
@@ -151,6 +153,37 @@ JLinkRTTClient
 ```
 
 RTT 后端配置成了 `DROP` 模式：缓冲满时丢弃新日志而不是阻塞调用者。**这是刻意的** —— 日志若阻塞 BLE 回调线程，会导致 GATT 应答超时、链路被踢掉。
+
+## 华为 A0 / A1 屏固件（768×552）
+
+`edp_wx_bt_52811_A0/` 与 `edp_wx_bt_52811_A1/` 是两套**独立完整工程**，分别适配华为拆机四色屏 A0（JDY79668）与 A1（JD79665），驱动参考 `inksight` 本地固件与 `atunverse/moink` 的 `epd_drv.c`。
+
+- **分辨率**：768×552 四色 2bpp，单帧 `768×552÷4 = 105984` 字节。
+- **内存约束**：整帧远超 nRF52811（24KB）/ nRF52832（64KB）RAM，因此**不缓存整帧**。网页按 MTU 分块发送，设备端把字节流重组为 192 字节/行流式写屏。
+- **驱动差异**：
+  - A0：短初始化序列（PSR 0x0B + TRES），隔行半屏窗口映射 + 行镜像。
+  - A1：长初始化序列（0xAA 解锁等），整窗顺序直写 + 行镜像 + 0x12 后假 BUSY 补 14 秒。
+- **协议**：图像长度扩为 32 位，块上限 576；驱动 ID 上报 A0=`0x14` / A1=`0x15`，网页据此自动选中华为预设（画布 `3.98_768_552`）。REFRESH 按累计写入字节判定，避免单个坏块卡死刷新。
+- **上电自检**：上电先刷一张白底 + 黑白红黄四色块 + `XiaoWuAI` 黑字的自检图（逐行生成，无整帧缓冲），用于确认驱动初始化/写行/刷新全链路是否正常。完成后 LED 快闪 3 下。
+
+编译命令（与 1.54 工程相同，注意 `-b` 与 `BOARD_ROOT` 指向对应工程）：
+
+```bash
+# A0 / A1 均支持 52811 与 52832
+west build -b my_nrf52811/nrf52811 -p always . -- -DBOARD_ROOT=<工程绝对路径>
+# 52832（带 MCUboot/OTA）
+west build -b my_nrf52832/nrf52832 --sysbuild -p always . \
+  -- -DBOARD_ROOT=<工程绝对路径> -DSB_CONF_FILE=sysbuild/sysbuild_52832.conf
+```
+
+实测资源占用（含自检图）：
+
+| 工程 | 目标 | FLASH | RAM |
+|---|---|---|---|
+| A0 | nRF52811 | 142072 B (72.26%) | 23872 B (97.14%) |
+| A0 | nRF52832 app | 150908 B (61.43%) | 26128 B (39.87%) |
+| A1 | nRF52811 | 142416 B (72.44%) | 23872 B (97.14%) |
+| A1 | nRF52832 | 与 A0 相近 | — |
 
 ## Web 上位机使用
 
@@ -282,16 +315,11 @@ nRF52832 OTA 固件的设备版本号是 `0x21`；nRF52811 仍是 `0x20`，没�
 `result`：`0` 成功、`1` 长度错误、`2` 状态错误、`3` CRC 错误、`4` Flash 错误、`5` 忙、`6` 校验失败。
 `ack`：`0x01` 成功、`0x02` 块 CRC 错误、`0x03` 重复块、`0x04` 状态错误、`0x05` Flash 错误。
 
-## 上电测试图
-
-上电自检会在 200×200 屏幕上绘制白色背景，上方横排黑、白、红、黄四个 `32×32` 方块，方块间隔 `16 px`，每个方块带 `1 px` 黑色边框；下方居中显示黑色 `XiaoWuAI`。文字由固件内置 `5×7` 点阵放大 3 倍生成，无需额外字库或整屏缓冲区。
-
 ## LED 状态含义
 
 | 场景 | LED |
 |---|---|
-| 上电 | 亮 **1 秒** → 熄灭 |
-| 屏幕自检刷新完成 | 快闪 3 下（120ms/120ms）→ 熄灭 |
+| 上电 | 亮 **1 秒** → 熄灭（若蓝牙已连接则常亮） |
 | 蓝牙连接成功 | **常亮** |
 | 正在接收图片数据 | **慢闪**（500ms 翻转，约 1Hz） |
 | 数据接收完成 | 恢复 **常亮**（蓝牙仍连接时） |
@@ -336,19 +364,17 @@ LED 显示层原来只在「模式发生变化」时才排工作项写引脚，�
 
 ## License
 
-根目录 `LICENSE` = **Apache-2.0**，适用于 `edp_wx_bt_52811/` 下本项目自有编写的代码（这些源文件本身也带 `SPDX-License-Identifier: Apache-2.0` 头）。
+根目录 `LICENSE` = **Apache-2.0**，适用于 `edp_wx_bt_52811/` 下本项目当前在用的自有代码（这些源文件本身也带 `SPDX-License-Identifier: Apache-2.0` 头）。
 
-**例外是第三方代码——它们的原始条款继续有效，不因本项目采用 Apache-2.0 而改变。** 完整归属与条款说明见 `NOTICE`，要点：
+早期 beacon / BMP581 / MPU6500 阶段的未编译遗留代码已删除，随之移除了 Bosch BMP581 的 BSD-3-Clause 许可例外。完整归属与条款说明见 `NOTICE`，要点：
 
 | 组件 | 许可 | 位置 |
 |---|---|---|
-| 本项目固件代码 | Apache-2.0 | `edp_wx_bt_52811/src/`（除下两项） |
-| Bosch BMP581 驱动 | **BSD-3-Clause** | `src/APP/app_bmp581/bosch/` |
-| Zephyr beacon 示例 | Apache-2.0 | `src/APP/app_beacon/` |
+| 本项目固件代码 | Apache-2.0 | `edp_wx_bt_52811/src/`、`boards/`、`sysbuild/`、`tests/` |
 | Web 上位机 | **未知（待确认）** | `edp_html/` |
 
 ### ⚠️ 关于 `edp_html/` 的提醒
 
 网页端源自社区「墨水屏日历」项目，仓库副本内**没有任何来自上游的版权或许可声明**（已全目录检索：无 LICENSE、无 SPDX 头、无版权注释）。因此它**不适用**根 LICENSE 的 Apache-2.0 条款，再分发或商用前请自行确认上游授权。若你是权利人，请开 Issue 联系，我会补齐归属或下架。
 
-> 之所以没整体采用 MIT：固件源码已有 58 个文件带 Apache-2.0 的 SPDX 头，再标 MIT 会造成声明冲突；而 Bosch 驱动是 BSD-3-Clause，要求保留原条款。现状是自洽的最小改动方案。
+> 之所以没整体采用 MIT：固件源码已有大量 Apache-2.0 的 SPDX 头，再标 MIT 会造成声明冲突。现状是自洽的最小改动方案。

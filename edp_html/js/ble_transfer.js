@@ -318,8 +318,18 @@ const BleTransfer = {
             this.log(2, 'Invalid MTU value, using default 20');
             mtu = 20;
         }
-        // 考虑头部和CRC开销
-        const chunkSize = Math.max(mtu - 8, 20);
+
+        // 华为 A0/A1（768x552，105984 字节）设备端把字节流重组为 192B/行，
+        // 按 MTU 分块即可，无需固定 192B/块（块边界不再代表行号）。
+        // 用数据长度判定最可靠，避免画布下拉未同步时误判。
+        const isHuaweiPanel = (data.length === 768 * 552 / 4);
+        let chunkSize;
+        if (isHuaweiPanel) {
+            chunkSize = Math.max(mtu - 8, 20);
+            this.log(2, `Huawei A0/A1 panel: streaming ${chunkSize}-byte blocks, device reassembles rows`);
+        } else {
+            chunkSize = Math.max(mtu - 8, 20);
+        }
         const totalBlocks = Math.ceil(data.length / chunkSize);
 
         // 根据步骤设置当前图层

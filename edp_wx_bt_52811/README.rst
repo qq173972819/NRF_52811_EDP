@@ -10,8 +10,6 @@ Overview
 This sample runs on the nRF52811 e-paper driver board. On power-up it:
 
 * Initializes the LED status indicator (brief on then off).
-* Refreshes a built-in 4-color test pattern (black / white / yellow / red),
-  then fast-blinks the LED 3 times.
 * Stays resident (no System OFF: this PCB revision has no wake button) and
   advertises a BLE peripheral with an e-paper transfer service.
 
@@ -48,7 +46,6 @@ transfer session continues.
 LED states (non-blocking work item, never blocks BLE callbacks or SPI path):
 
 * Power-on: on once then off.
-* Boot test pattern done: fast blink x3 then off.
 * BLE connected: steady on.
 * Receiving data: slow blink.
 * Screen refresh done: fast blink x3 then steady on (while connected).
