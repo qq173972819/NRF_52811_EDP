@@ -169,7 +169,7 @@ int epd_154d_begin_image(void)
 	return epd_154d_core_begin_image(&epd_core);
 }
 
-/* ---- 上电自检图：白底 + 上排黑白红黄方块 + 下方 XiaoWuAI 黑字 ----
+/* ---- 上电自检图：白底 + 上排黑白红黄方块 + 下方 XiaoWuAI-V2 黑字 ----
  * 整帧 105984B 远超 nRF52 RAM，故逐行生成 192B 经正常写行路径流式写入。
  * 颜色编码遵循 2bpp 协议：00 黑 / 01 白 / 10 黄 / 11 红。
  */
@@ -190,7 +190,7 @@ enum test_color {
 #define TEST_FONT_H 7U
 #define TEST_FONT_ADV 6U
 #define TEST_FONT_SCALE 4U
-#define TEST_TEXT_LEN 8U
+#define TEST_TEXT_LEN 11U
 #define TEST_TEXT_X ((EPD_154D_WIDTH - (TEST_TEXT_LEN * TEST_FONT_ADV * \
 		       TEST_FONT_SCALE)) / 2U)
 #define TEST_TEXT_Y 320U
@@ -219,8 +219,17 @@ static const uint8_t font_A[TEST_FONT_H] = {
 static const uint8_t font_I[TEST_FONT_H] = {
 	0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x1F,
 };
+static const uint8_t font_dash[TEST_FONT_H] = {
+	0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00,
+};
+static const uint8_t font_V[TEST_FONT_H] = {
+	0x11, 0x11, 0x11, 0x11, 0x0A, 0x0A, 0x04,
+};
+static const uint8_t font_2[TEST_FONT_H] = {
+	0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F,
+};
 
-static const char test_text[] = "XiaoWuAI";
+static const char test_text[] = "XiaoWuAI-V2";
 
 static const uint8_t *test_font_glyph(char ch)
 {
@@ -233,6 +242,9 @@ static const uint8_t *test_font_glyph(char ch)
 	case 'u': return font_u;
 	case 'A': return font_A;
 	case 'I': return font_I;
+	case '-': return font_dash;
+	case 'V': return font_V;
+	case '2': return font_2;
 	default:  return NULL;
 	}
 }

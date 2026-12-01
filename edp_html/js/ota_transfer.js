@@ -253,7 +253,14 @@ const OtaTransfer = (() => {
             for (let blockId = 0; blockId < totalBlocks; blockId++) {
                 const offset = blockId * BLOCK_SIZE;
                 const payloadLength = Math.min(BLOCK_SIZE, image.length - offset);
-                const packet = new Uint8Array(7 + payloadLength + 2);
+                // Packet: [cmd][id:2][len:2][payload][crc16:2]
+                // Total = 5 + payloadLength + 2 = 7 + payloadLength.
+                // Do NOT add extra bytes: 236-byte payload -> 243 bytes,
+                // which fits the ATT MTU-3 limit (247-3=244). Oversized
+                // writes force Chrome into prepare-write (long write),
+                // rejected by the device (CONFIG_BT_ATT_PREPARE_COUNT=0)
+                // with ATT 0x06 "Request Not Supported".
+                const packet = new Uint8Array(7 + payloadLength);
                 packet[0] = CMD.BLOCK;
                 putLe16(packet, 1, blockId);
                 putLe16(packet, 3, payloadLength);
