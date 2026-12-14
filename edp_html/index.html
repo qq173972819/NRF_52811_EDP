@@ -46,8 +46,41 @@
             <div class="flex-group">
                 <label for="firmwareFile">固件文件:</label>
                 <input id="firmwareFile" type="file" accept=".bin,application/octet-stream">
-                <button id="otabutton" type="button" class="primary" onclick="startFirmwareUpgrade()" disabled>固件升级</button>
-                <span>仅 nRF52832 OTA 固件支持；请选择构建产物 zephyr.signed.bin</span>
+                <button id="otabutton" type="button" class="primary" onclick="startFirmwareUpgrade()">固件升级</button>
+                <span>请选择构建产物 zephyr.signed.bin；是否支持升级由设备端决定</span>
+            </div>
+        </div>
+    </fieldset>
+    <fieldset id="galleryFieldset">
+        <legend>多图图库（1.54 / 52832，最多 5 张）</legend>
+        <div class="flex-container">
+            <div class="flex-group">
+                <label for="galleryMode">模式:</label>
+                <select id="galleryMode">
+                    <option value="0">单图（上电刷一次，5分钟后深度睡眠，复位重来）</option>
+                    <option value="1">轮播（定时切图，低功耗 RTC 唤醒）</option>
+                </select>
+            </div>
+            <div class="flex-group">
+                <label for="galleryInterval">轮播间隔(分钟):</label>
+                <input type="number" id="galleryInterval" value="10" min="1" max="255">
+                <button id="galleryApplyBtn" type="button" class="primary" onclick="galleryApply()">应用设置</button>
+            </div>
+        </div>
+        <div class="flex-container">
+            <div class="flex-group">
+                <label for="galleryFiles">选择图片(最多5张,自动缩放200x200):</label>
+                <input id="galleryFiles" type="file" accept=".png,.jpg,.bmp,.webp,.jpeg" multiple>
+                <button id="galleryUploadBtn" type="button" class="primary" onclick="galleryUpload()">上传图片</button>
+            </div>
+        </div>
+        <div class="flex-container">
+            <div class="flex-group">
+                <label for="galleryCurrent">当前图(0-4):</label>
+                <input type="number" id="galleryCurrent" value="0" min="0" max="4">
+                <button id="gallerySetCurrentBtn" type="button" class="secondary" onclick="gallerySetCurrent()">跳转</button>
+                <button id="galleryQueryBtn" type="button" class="secondary" onclick="galleryQuery()">查询状态</button>
+                <button id="galleryEraseBtn" type="button" class="secondary" onclick="galleryErase()">清空图库</button>
             </div>
         </div>
     </fieldset>
@@ -517,7 +550,8 @@
 <script type="text/javascript" src="js/epd_format.js?v=20251109"></script>
 <script type="text/javascript" src="js/app_protocol.js?v=20260131_2"></script>
 <script type="text/javascript" src="js/ota_transfer.js?v=20261201"></script>
-<script type="text/javascript" src="js/main.js?v=20261124"></script>
+<script type="text/javascript" src="js/gallery_transfer.js?v=20261214"></script>
+<script type="text/javascript" src="js/main.js?v=20261214"></script>
 <script type="text/javascript">
 function checkDebugModeDo(value) {
     const link = document.getElementById('debug-toggle');

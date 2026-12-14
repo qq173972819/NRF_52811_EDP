@@ -3,12 +3,12 @@
  *
  * EPD:
  *   BAT ADC: P0.02
- *   MOSI:    P0.08
- *   CLK:     P0.07
- *   CS:      P0.06
- *   DC:      P0.05
- *   RST:     P0.04
- *   BUSY:    P0.03
+ *   MOSI:    P0.03
+ *   CLK:     P0.04
+ *   CS:      P0.05
+ *   DC:      P0.06
+ *   RST:     P0.07
+ *   BUSY:    P0.08
  * Status LED:
  *   LED:     P0.11, active high（高电平点亮）
  * Chip reset:
@@ -77,7 +77,7 @@
 &spi0 {
 	compatible = "nordic,nrf-spim";
 	status = "okay";
-	cs-gpios = <&gpio0 6 GPIO_ACTIVE_LOW>;
+	cs-gpios = <&gpio0 5 GPIO_ACTIVE_LOW>;
 	pinctrl-0 = <&spi0_default>;
 	pinctrl-1 = <&spi0_sleep>;
 	pinctrl-names = "default", "sleep";
@@ -86,9 +86,9 @@
 		compatible = "gooddisplay,epd-154d";
 		reg = <0>;
 		spi-max-frequency = <2000000>;
-		dc-gpios = <&gpio0 5 GPIO_ACTIVE_HIGH>;
-		reset-gpios = <&gpio0 4 GPIO_ACTIVE_LOW>;
-		busy-gpios = <&gpio0 3 GPIO_ACTIVE_LOW>;
+		dc-gpios = <&gpio0 6 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio0 7 GPIO_ACTIVE_LOW>;
+		busy-gpios = <&gpio0 8 GPIO_ACTIVE_LOW>;
 		status = "okay";
 	};
 };

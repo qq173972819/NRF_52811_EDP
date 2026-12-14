@@ -21,6 +21,8 @@ const APP_BUILD_DATE = '2026-03-31';
 
 let ditherBrightness = 1.0;    // 亮度系数
 let otaBusy = false;           // BLE OTA 升级进行中
+let otaLastReason = '';        // 上次 OTA 按钮禁用原因（避免日志刷屏）
+const WEB_BUILD = '20261214'; // 网页脚本构建标识，用于确认浏览器没用旧缓存
 
 // 蓝牙命令定义（与固件保持一致）
 const EpdCmd = {
@@ -781,10 +783,6 @@ function uploadDataArray() {
 
 // ==================== BLE OTA ====================
 async function startFirmwareUpgrade() {
-    if (appModeEnabled) {
-        alert('APP 协议设备暂不支持此 OTA 流程');
-        return;
-    }
     if (!epdCharacteristic || !gattServer || !gattServer.connected) {
         alert('请先连接设备');
         return;
@@ -793,9 +791,9 @@ async function startFirmwareUpgrade() {
         alert('OTA 模块未加载，请刷新网页');
         return;
     }
-    if (appVersion < 0x21) {
-        alert('当前固件不支持 BLE OTA。请使用 nRF52832 OTA 固件（版本 >= 0x21）');
-        return;
+    /* 网页不按固件版本/协议模式拦截：低版本或非 OTA 固件由设备端自行拒绝 */
+    if (appVersion !== undefined && appVersion < 0x21) {
+        addLog(`[OTA] 固件版本 0x${appVersion.toString(16)}，继续发送升级命令，由设备端决定是否接受`);
     }
 
     const input = document.getElementById('firmwareFile');
@@ -836,6 +834,138 @@ async function startFirmwareUpgrade() {
     }
 }
 
+// ==================== 多图图库（1.54 / 52832） ====================
+let galleryBusy = false;
+
+function galleryEnsureReady() {
+    if (typeof GalleryTransfer === 'undefined') {
+        alert('图库模块未加载，请强制刷新网页');
+        return false;
+    }
+    if (!epdCharacteristic || !gattServer || !gattServer.connected) {
+        alert('请先连接设备');
+        return false;
+    }
+    GalleryTransfer.setCharacteristics(epdCharacteristic);
+    GalleryTransfer.setLogCallback(addLog);
+    return true;
+}
+
+async function galleryApply() {
+    if (!galleryEnsureReady()) return;
+    try {
+        const mode = parseInt(document.getElementById('galleryMode').value, 10);
+        const interval = parseInt(document.getElementById('galleryInterval').value, 10);
+        await GalleryTransfer.setMode(mode);
+        await GalleryTransfer.setInterval(interval);
+        await GalleryTransfer.query();
+        addLog('✅ 图库设置已下发');
+    } catch (e) {
+        addLog('❌ 图库设置失败: ' + (e && e.message ? e.message : e));
+    }
+}
+
+async function gallerySetCurrent() {
+    if (!galleryEnsureReady()) return;
+    try {
+        const idx = parseInt(document.getElementById('galleryCurrent').value, 10);
+        await GalleryTransfer.setCurrent(idx);
+        await GalleryTransfer.query();
+    } catch (e) {
+        addLog('❌ 设置当前图失败: ' + (e && e.message ? e.message : e));
+    }
+}
+
+async function galleryQuery() {
+    if (!galleryEnsureReady()) return;
+    try {
+        await GalleryTransfer.query();
+    } catch (e) {
+        addLog('❌ 查询图库失败: ' + (e && e.message ? e.message : e));
+    }
+}
+
+async function galleryErase() {
+    if (!galleryEnsureReady()) return;
+    if (!confirm('确认清空图库所有图片？')) return;
+    try {
+        await GalleryTransfer.eraseAll();
+        await GalleryTransfer.query();
+    } catch (e) {
+        addLog('❌ 清空图库失败: ' + (e && e.message ? e.message : e));
+    }
+}
+
+/* 把一个 File 转成 200x200 的 2bpp（10000 字节），复用现有四色抖动流程 */
+function galleryFileTo2bpp(file) {
+    return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('读取文件失败: ' + file.name));
+        reader.onload = () => {
+            const img = new Image();
+            img.onerror = () => reject(new Error('解码图片失败: ' + file.name));
+            img.onload = () => {
+                const tmp = document.createElement('canvas');
+                tmp.width = 200;
+                tmp.height = 200;
+                const tctx = tmp.getContext('2d', { willReadFrequently: true });
+                tctx.fillStyle = '#ffffff';
+                tctx.fillRect(0, 0, 200, 200);
+                tctx.drawImage(img, 0, 0, 200, 200);
+                const imageData = tctx.getImageData(0, 0, 200, 200);
+                const data = processImageData(imageData, 'fourColor');
+                if (data.length !== 10000) {
+                    reject(new Error('转换后数据长度异常: ' + data.length));
+                    return;
+                }
+                resolve(data);
+            };
+            img.src = reader.result;
+        };
+        reader.readAsDataURL(file);
+    });
+}
+
+async function galleryUpload() {
+    if (!galleryEnsureReady()) return;
+    if (galleryBusy) {
+        addLog('图库上传进行中，请稍候');
+        return;
+    }
+    const input = document.getElementById('galleryFiles');
+    const files = input && input.files ? Array.from(input.files) : [];
+    if (files.length === 0) {
+        alert('请先选择图片文件');
+        return;
+    }
+    if (files.length > 5) {
+        alert('最多上传 5 张图片');
+        return;
+    }
+
+    galleryBusy = true;
+    updateButtonStatus(true);
+    try {
+        for (let i = 0; i < files.length; i++) {
+            setStatus(`图库: 转换图片 ${i + 1}/${files.length}`);
+            const data = await galleryFileTo2bpp(files[i]);
+            await GalleryTransfer.uploadImage(i, data, (sent, total) => {
+                setStatus(`图库: 图片 ${i + 1}/${files.length} 块 ${sent}/${total}`);
+            });
+            addLog(`✅ 图库图片 ${i} 已写入（${files[i].name}）`);
+        }
+        await GalleryTransfer.query();
+        setStatus(`图库上传完成，共 ${files.length} 张`);
+        addLog('✅ 图库上传完成');
+    } catch (e) {
+        setStatus('图库上传失败');
+        addLog('❌ 图库上传失败: ' + (e && e.message ? e.message : e));
+    } finally {
+        galleryBusy = false;
+        updateButtonStatus();
+    }
+}
+
 // ==================== UI 辅助 ====================
 function updateButtonStatus(forceDisabled = false) {
     const connected = gattServer && gattServer.connected;
@@ -856,12 +986,25 @@ function updateButtonStatus(forceDisabled = false) {
 function updateOtaUi() {
     const btn = document.getElementById('otabutton');
     const file = document.getElementById('firmwareFile');
+    /* 网页不做 OTA 准入限制：版本、协议模式、模块加载状态只作为日志提示，
+     * 由设备端 OTA 状态机自行决定是否接受命令。仅升级进行中防重复点击。 */
     const connected = !!(gattServer && gattServer.connected && epdCharacteristic);
-    const supported = !appModeEnabled && appVersion >= 0x21 &&
-        typeof OtaTransfer !== 'undefined';
-    const enable = connected && supported && !otaBusy;
-    if (btn) btn.disabled = enable ? null : 'disabled';
+    const verText = (appVersion === undefined) ? '未读取' : `0x${appVersion.toString(16)}`;
+    let tip = '';
+    if (!connected) tip = '尚未连接设备（点击后会提示先连接）';
+    else if (appModeEnabled) tip = 'APP 协议模式';
+    else if (typeof OtaTransfer === 'undefined') tip = 'ota_transfer.js 未加载（请强制刷新网页 Ctrl+F5）';
+    else if (appVersion === undefined) tip = '固件版本尚未读取';
+    else if (appVersion < 0x21) tip = `固件版本 ${verText}，是否支持 OTA 由设备端决定`;
+    if (btn) {
+        btn.disabled = otaBusy ? 'disabled' : null;
+        btn.title = otaBusy ? '升级进行中' : '点击开始固件升级';
+    }
     if (file) file.disabled = otaBusy ? 'disabled' : null;
+    if (tip && tip !== otaLastReason) {
+        otaLastReason = tip;
+        addLog(`[OTA] 提示: ${tip}（按钮不禁用）`);
+    }
 }
 
 function disconnect() {
@@ -1128,8 +1271,33 @@ async function connect() {
         }
         updateUIBasedOnProtocol();
         if (!appModeEnabled) {
-            try { const versionData = await txCharacteristic.readValue(); appVersion = versionData.getUint8(0); addLog(`固件版本: 0x${appVersion.toString(16)}`); addLog(`APP版本: v${APP_VERSION} (${APP_BUILD_DATE})`); } catch(e){ appVersion=0x15; }
+            addLog(`上位机: main.js ${WEB_BUILD}, OTA模块 ${typeof OtaTransfer !== 'undefined' ? '已加载' : '未加载'}`);
+            try {
+                let versionData = null;
+                for (let retry = 0; retry < 3 && !versionData; retry++) {
+                    try { versionData = await txCharacteristic.readValue(); }
+                    catch (e) { if (retry === 2) throw e; await new Promise(r => setTimeout(r, 200)); }
+                }
+                appVersion = versionData.getUint8(0);
+                addLog(`固件版本: 0x${appVersion.toString(16)}`);
+            } catch (e) {
+                appVersion = 0x15;
+                addLog(`❌ 读取固件版本失败: ${e && e.message ? e.message : e}（不影响 OTA 按钮，可继续升级）`);
+            }
+            addLog(`APP版本: v${APP_VERSION} (${APP_BUILD_DATE})`);
             if (typeof BleTransfer !== 'undefined') BleTransfer.init();
+            if (typeof GalleryTransfer !== 'undefined') {
+                GalleryTransfer.setCharacteristics(epdCharacteristic);
+                GalleryTransfer.setLogCallback(addLog);
+                GalleryTransfer.setStatusCallback((info) => {
+                    const modeSel = document.getElementById('galleryMode');
+                    const intervalIn = document.getElementById('galleryInterval');
+                    const currentIn = document.getElementById('galleryCurrent');
+                    if (modeSel) modeSel.value = String(info.mode);
+                    if (intervalIn) intervalIn.value = String(info.interval);
+                    if (currentIn) currentIn.value = String(info.current);
+                });
+            }
             await write(EpdCmd.INIT);
         } else {
             appVersion = 0x20;
@@ -1166,6 +1334,13 @@ function handleNotify(value, idx) {
     if (typeof OtaTransfer !== 'undefined' &&
         data.length >= 1 && (data[0] === 0xB0 || data[0] === 0xB1)) {
         OtaTransfer.handleNotification(data);
+        return;
+    }
+
+    // 图库状态 0xB2
+    if (typeof GalleryTransfer !== 'undefined' &&
+        data.length >= 1 && data[0] === 0xB2) {
+        GalleryTransfer.handleNotification(value);
         return;
     }
 

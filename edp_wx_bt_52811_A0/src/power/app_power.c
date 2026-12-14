@@ -19,12 +19,16 @@ static void idle_disconnect_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(idle_disconnect_work,
 			      idle_disconnect_work_handler);
 
+#if APP_FEATURE_AUTO_POWER_OFF
 static void auto_off_work_handler(struct k_work *work);
 static K_WORK_DELAYABLE_DEFINE(auto_off_work, auto_off_work_handler);
+#endif
 
 static struct k_spinlock power_lock;
 static bool power_initialized;
+#if APP_FEATURE_AUTO_POWER_OFF
 static bool shutdown_pending;
+#endif
 
 static bool power_is_active(void)
 {
@@ -35,6 +39,7 @@ static bool power_is_active(void)
 	return active;
 }
 
+#if APP_FEATURE_AUTO_POWER_OFF
 static void set_shutdown_pending(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&power_lock);
@@ -42,6 +47,7 @@ static void set_shutdown_pending(void)
 	shutdown_pending = true;
 	k_spin_unlock(&power_lock, key);
 }
+#endif
 
 static void idle_disconnect_work_handler(struct k_work *work)
 {
@@ -51,6 +57,7 @@ static void idle_disconnect_work_handler(struct k_work *work)
 	}
 }
 
+#if APP_FEATURE_AUTO_POWER_OFF
 static void auto_off_work_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
@@ -77,6 +84,7 @@ static void auto_off_work_handler(struct k_work *work)
 
 	/* Should never return. */
 }
+#endif /* APP_FEATURE_AUTO_POWER_OFF */
 
 int app_power_init(void)
 {
@@ -101,9 +109,12 @@ int app_power_init(void)
 
 	key = k_spin_lock(&power_lock);
 	power_initialized = true;
+#if APP_FEATURE_AUTO_POWER_OFF
 	shutdown_pending = false;
+#endif
 	k_spin_unlock(&power_lock, key);
 
+#if APP_FEATURE_AUTO_POWER_OFF
 	result = k_work_reschedule(&auto_off_work,
 				   K_MSEC(POWER_AUTO_OFF_TIMEOUT_MS));
 	if (result < 0) {
@@ -112,6 +123,9 @@ int app_power_init(void)
 	}
 
 	LOG_INF("Auto power-off armed: %u ms", POWER_AUTO_OFF_TIMEOUT_MS);
+#else
+	LOG_INF("Auto power-off disabled (APP_FEATURE_AUTO_POWER_OFF=0)");
+#endif
 	return 0;
 }
 
@@ -135,9 +149,13 @@ void app_power_transfer_failed(void)
 
 bool app_power_shutdown_pending(void)
 {
+#if APP_FEATURE_AUTO_POWER_OFF
 	k_spinlock_key_t key = k_spin_lock(&power_lock);
 	const bool pending = shutdown_pending;
 
 	k_spin_unlock(&power_lock, key);
 	return pending;
+#else
+	return false;
+#endif
 }

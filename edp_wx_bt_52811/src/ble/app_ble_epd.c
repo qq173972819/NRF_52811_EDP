@@ -33,6 +33,10 @@
 #include "ota/app_ota.h"
 #endif
 
+#ifdef CONFIG_APP_GALLERY
+#include "gallery/app_gallery.h"
+#endif
+
 LOG_MODULE_REGISTER(app_ble_epd, CONFIG_LOG_DEFAULT_LEVEL);
 
 #ifdef CONFIG_APP_OTA
@@ -146,6 +150,23 @@ struct epd_pending {
 static struct epd_pending epd_pending;
 static struct k_spinlock epd_lock;
 static struct k_work_delayable epd_work;
+
+#ifdef CONFIG_APP_GALLERY
+/* 图库命令含 Flash 擦写（毫秒级阻塞），RX 回调只拷贝，交给独立 work 执行。
+ * 图库包最大为 WRITE_BLOCK：1(cmd)+1(idx)+2(off)+2(crc)+240(data)=246 B。 */
+#define GALLERY_PKT_MAX 256U
+struct gallery_pending {
+	uint8_t data[GALLERY_PKT_MAX];
+	size_t length;
+};
+static struct gallery_pending gallery_pending;
+static struct k_spinlock gallery_lock;
+static void gallery_work_handler(struct k_work *work);
+static K_WORK_DEFINE(gallery_work, gallery_work_handler);
+
+static void queue_gallery(const uint8_t *packet, size_t length,
+			  struct bt_conn *conn);
+#endif
 
 static ssize_t epd_rx_write_cb(struct bt_conn *conn,
 			       const struct bt_gatt_attr *attr,
@@ -306,6 +327,15 @@ static ssize_t epd_rx_write_cb(struct bt_conn *conn,
 	/* 0x40..0x44 为 BLE OTA 命令，走独立状态机，不进入屏幕协议。 */
 	if (packet[0] >= APP_OTA_CMD_START && packet[0] <= APP_OTA_CMD_ABORT) {
 		(void)app_ota_handle_rx(conn, packet, len);
+		return len;
+	}
+#endif
+
+#ifdef CONFIG_APP_GALLERY
+	/* 0x50..0x57 为图库命令，走独立 workqueue（含 Flash 擦写）。 */
+	if (packet[0] >= APP_GALLERY_CMD_QUERY &&
+	    packet[0] <= APP_GALLERY_CMD_ERASE_ALL) {
+		queue_gallery(packet, len, conn);
 		return len;
 	}
 #endif
@@ -471,6 +501,50 @@ static void epd_work_handler(struct k_work *work)
 		notify_tx_ack(conn, ack_block_id, ack_status);
 	}
 }
+
+#ifdef CONFIG_APP_GALLERY
+static struct bt_conn *gallery_conn;
+
+static void gallery_notify(const uint8_t *data, size_t length)
+{
+	if (gallery_conn != NULL) {
+		notify_tx(gallery_conn, data, length);
+	}
+}
+
+static void gallery_work_handler(struct k_work *work)
+{
+	struct gallery_pending pending;
+	k_spinlock_key_t key;
+
+	ARG_UNUSED(work);
+
+	key = k_spin_lock(&gallery_lock);
+	pending = gallery_pending;
+	k_spin_unlock(&gallery_lock, key);
+
+	app_gallery_handle_rx(pending.data, pending.length);
+}
+
+static void queue_gallery(const uint8_t *packet, size_t length,
+			  struct bt_conn *conn)
+{
+	k_spinlock_key_t key;
+
+	if (length > GALLERY_PKT_MAX) {
+		LOG_WRN("gallery packet too large: %u", length);
+		return;
+	}
+
+	key = k_spin_lock(&gallery_lock);
+	memcpy(gallery_pending.data, packet, length);
+	gallery_pending.length = length;
+	gallery_conn = conn;
+	k_spin_unlock(&gallery_lock, key);
+
+	(void)k_work_submit(&gallery_work);
+}
+#endif /* CONFIG_APP_GALLERY */
 
 static void schedule_adv_restart(void)
 {
@@ -646,6 +720,10 @@ static int ble_stack_init(void)
 	}
 
 	LOG_INF("bluetooth stack enabled");
+
+#ifdef CONFIG_APP_GALLERY
+	app_gallery_set_notify(gallery_notify);
+#endif
 
 	err = bt_conn_cb_register(&epd_conn_callbacks);
 	if (err != 0) {

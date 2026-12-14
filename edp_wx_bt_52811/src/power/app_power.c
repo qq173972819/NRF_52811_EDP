@@ -13,6 +13,10 @@
 #include "ble/app_ble_epd.h"
 #include "led/app_led.h"
 
+#ifdef CONFIG_APP_GALLERY
+#include "gallery/app_gallery.h"
+#endif
+
 LOG_MODULE_REGISTER(app_power, CONFIG_LOG_DEFAULT_LEVEL);
 
 static void idle_disconnect_work_handler(struct k_work *work);
@@ -51,6 +55,45 @@ static void idle_disconnect_work_handler(struct k_work *work)
 	}
 }
 
+#ifdef CONFIG_APP_GALLERY
+static void carousel_work_handler(struct k_work *work);
+static K_WORK_DELAYABLE_DEFINE(carousel_work, carousel_work_handler);
+
+/* 轮播低功耗循环：RTC 定时唤醒 -> 读下一张刷屏 -> 保存位置 -> 继续睡眠。
+ * System OFF 无 RTC 无法定时，因此轮播态用 System ON 的 k_sleep：
+ * CPU 与 BLE 均空闲，仅低频 RTC 保持运行，功耗远低于正常广播态。
+ */
+static void carousel_work_handler(struct k_work *work)
+{
+	struct app_gallery_info info;
+	int next;
+
+	ARG_UNUSED(work);
+
+	if (app_gallery_get_info(&info) < 0) {
+		return;
+	}
+	if (info.mode != APP_GALLERY_MODE_CAROUSEL || info.count == 0U ||
+	    info.interval_min == 0U) {
+		LOG_INF("carousels disabled (mode=%u count=%u)",
+			info.mode, info.count);
+		return;
+	}
+
+	next = app_gallery_show_next();
+	if (next >= 0) {
+		app_led_refresh_flash();
+		LOG_INF("carousel: showing image %d, next in %u min",
+			next, info.interval_min);
+	} else {
+		LOG_ERR("carousel: show next failed: %d", next);
+	}
+
+	(void)k_work_reschedule(&carousel_work,
+				K_MSEC((uint32_t)info.interval_min * 60U * 1000U));
+}
+#endif /* CONFIG_APP_GALLERY */
+
 static void auto_off_work_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
@@ -71,6 +114,23 @@ static void auto_off_work_handler(struct k_work *work)
 	 * cutting all clocks in System OFF.
 	 */
 	k_msleep(POWER_SYSTEM_OFF_SETTLE_MS);
+
+#ifdef CONFIG_APP_GALLERY
+	{
+		struct app_gallery_info info;
+
+		if (app_gallery_get_info(&info) == 0 &&
+		    info.mode == APP_GALLERY_MODE_CAROUSEL &&
+		    info.count > 0U && info.interval_min > 0U) {
+			LOG_INF("Carousel mode: BLE off, low-power RTC sleep %u min",
+				info.interval_min);
+			(void)k_work_reschedule(
+				&carousel_work,
+				K_MSEC((uint32_t)info.interval_min * 60U * 1000U));
+			return; /* 不进 System OFF，保持 RTC 定时能力 */
+		}
+	}
+#endif
 
 	LOG_INF("Entering System OFF; wake with P0.21 nRESET reset");
 	nrf_power_system_off(NRF_POWER);

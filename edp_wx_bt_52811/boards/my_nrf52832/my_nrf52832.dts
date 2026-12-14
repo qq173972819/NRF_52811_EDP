@@ -14,10 +14,13 @@
  * Chip reset:
  *   nRESET:  P0.21（UICR.PSELRESET，低电平复位；需外部上拉）
  *
- * Flash layout for MCUboot overwrite-only BLE OTA:
+ * Flash layout for MCUboot overwrite-only BLE OTA + gallery storage:
  *   0x00000 - 0x07FFF  MCUboot (32 KiB)
- *   0x08000 - 0x43FFF  Application slot 0 (240 KiB)
- *   0x44000 - 0x7FFFF  Upgrade slot 1 (240 KiB)
+ *   0x08000 - 0x37FFF  Application slot 0 (192 KiB)
+ *   0x38000 - 0x67FFF  Upgrade slot 1 (192 KiB)
+ *   0x68000 - 0x7FFFF  Gallery storage (96 KiB, 24 pages x 4 KiB):
+ *                        0x68000-0x69FFF metadata A/B (2 pages)
+ *                        0x6A000-0x7FFFF 5 image slots x 12288 B
  */
 
 /dts-v1/;
@@ -125,12 +128,17 @@
 
 		slot0_partition: partition@8000 {
 			label = "image-0";
-			reg = <0x00008000 0x0003c000>;
+			reg = <0x00008000 0x00030000>;
 		};
 
-		slot1_partition: partition@44000 {
+		slot1_partition: partition@38000 {
 			label = "image-1";
-			reg = <0x00044000 0x0003c000>;
+			reg = <0x00038000 0x00030000>;
+		};
+
+		storage_partition: partition@68000 {
+			label = "gallery-storage";
+			reg = <0x00068000 0x00018000>;
 		};
 	};
 };

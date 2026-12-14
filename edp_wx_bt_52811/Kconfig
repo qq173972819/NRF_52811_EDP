@@ -7,4 +7,12 @@ config APP_OTA
 	  Enable the custom OTA commands (0x40..0x44) that stream an MCUboot
 	  image into the secondary flash slot and request upgrade on apply.
 
+config APP_GALLERY
+	bool "Multi-image gallery with carousel in flash storage"
+	depends on FLASH && FLASH_MAP && CRC
+	help
+	  Enable gallery commands (0x50..0x57) to store up to 5 EPD images in
+	  the gallery-storage flash partition, with persistent mode, current
+	  index and carousel interval. Requires the storage partition in DTS.
+
 source "$ZEPHYR_BASE/Kconfig.zephyr"

@@ -22,6 +22,10 @@ if(CONFIG_APP_OTA)
     target_sources(app PRIVATE src/ota/app_ota.c)
 endif()
 
+if(CONFIG_APP_GALLERY)
+    target_sources(app PRIVATE src/gallery/app_gallery.c)
+endif()
+
 target_include_directories(app PRIVATE
     src
 )

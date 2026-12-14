@@ -7,6 +7,9 @@
 #include "battery/app_battery.h"
 #include "ble/app_ble_epd.h"
 #include "epd/epd_154d.h"
+#ifdef CONFIG_APP_GALLERY
+#include "gallery/app_gallery.h"
+#endif
 #include "led/app_led.h"
 #include "power/app_power.h"
 
@@ -47,6 +50,31 @@ int main(void)
 		LOG_ERR("EPD init failed: %d", err);
 		return err;
 	}
+
+#ifdef CONFIG_APP_GALLERY
+	/* 上电按保存的当前位置读图刷屏；无论单图/轮播都先显示上次画面 */
+	err = app_gallery_init();
+	if (err != 0) {
+		LOG_ERR("Gallery init failed: %d", err);
+	} else {
+		struct app_gallery_info info;
+
+		(void)app_gallery_get_info(&info);
+		if (info.count > 0U && info.current < APP_GALLERY_MAX_IMAGES &&
+		    app_gallery_is_valid(info.current)) {
+			LOG_INF("Boot: showing gallery image %u (mode=%u)",
+				info.current, info.mode);
+			err = app_gallery_show_image(info.current);
+			if (err == 0) {
+				app_led_refresh_flash();
+			} else {
+				LOG_ERR("Boot gallery show failed: %d", err);
+			}
+		} else {
+			LOG_INF("Boot: no valid gallery image, keeping panel");
+		}
+	}
+#endif
 
 	err = app_power_init();
 	if (err != 0) {

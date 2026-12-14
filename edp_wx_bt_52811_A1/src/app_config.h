@@ -3,6 +3,23 @@
 #ifndef APP_CONFIG_H_
 #define APP_CONFIG_H_
 
+/* ==========================================================================
+ * 功能开关：改成 1 开启 / 0 关闭，保存后重新编译即可生效。
+ * 也可用编译器 -D 参数覆盖，无需改本文件。
+ * ========================================================================== */
+
+/* 上电自检图：白底 + 黑白红黄四色块 + 文字，验证 EPD 初始化/写行/刷新链路。
+ * 1 = 上电刷一次测试图并 LED 快闪 3 下；0 = 上电不刷屏，保持上次画面。 */
+#ifndef APP_FEATURE_SELF_TEST_PATTERN
+#define APP_FEATURE_SELF_TEST_PATTERN 1
+#endif
+
+/* 5 分钟后自动关闭 BLE 并进入 System OFF（按 P0.21 nRESET 复位重新计时）。
+ * 1 = 启用自动关机；0 = 不自动关机，设备持续广播。 */
+#ifndef APP_FEATURE_AUTO_POWER_OFF
+#define APP_FEATURE_AUTO_POWER_OFF 1
+#endif
+
 /* Auto power-off power policy: 5 minutes after boot the firmware stops BLE
  * and enters System OFF. P0.21 is the nRESET input, so pressing the button
  * performs a full reset and starts a fresh 5-minute window.
@@ -28,7 +45,7 @@
 #endif
 
 #ifndef BLE_SLOW_ADV_INTERVAL_MS
-#define BLE_SLOW_ADV_INTERVAL_MS 2000
+#define BLE_SLOW_ADV_INTERVAL_MS 1000
 #endif
 
 #ifndef BLE_ACTIVE_ADV_INTERVAL_MS

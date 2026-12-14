@@ -2,9 +2,13 @@
 
 #include "epd_154d.h"
 
+#include "app_config.h"
+
 #include <errno.h>
 #include <stdbool.h>
+#if APP_FEATURE_SELF_TEST_PATTERN
 #include <string.h>
+#endif
 
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
@@ -169,6 +173,8 @@ int epd_154d_begin_image(void)
 	return epd_154d_core_begin_image(&epd_core);
 }
 
+#if APP_FEATURE_SELF_TEST_PATTERN
+
 /* ---- 上电自检图：白底 + 上排黑白红黄方块 + 下方 XiaoWuAI 黑字 ----
  * 整帧 105984B 远超 nRF52 RAM，故逐行生成 192B 经正常写行路径流式写入。
  * 颜色编码遵循 2bpp 协议：00 黑 / 01 白 / 10 黄 / 11 红。
@@ -325,6 +331,8 @@ int epd_154d_show_test_pattern(void)
 
 	return epd_154d_core_refresh(&epd_core);
 }
+
+#endif /* APP_FEATURE_SELF_TEST_PATTERN */
 
 int epd_154d_write_row(uint16_t row, const uint8_t *data, size_t length)
 {
