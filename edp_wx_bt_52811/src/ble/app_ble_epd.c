@@ -40,7 +40,13 @@
 LOG_MODULE_REGISTER(app_ble_epd, CONFIG_LOG_DEFAULT_LEVEL);
 
 #ifdef CONFIG_APP_OTA
-#define FIRMWARE_VERSION 0x21U /* 0x20 CRC 块传图 + 0x21 BLE OTA */
+/* 0x20 CRC 块传图 / 0x21 BLE OTA / 0x22 图库即时刷屏+诊断回传 /
+ * 0x23 图库批量上传只刷首图 / 0x24 刷图移到独立低优先级队列修复刷图断链 /
+ * 0x25 OTA apply 增加 slot1 镜像头校验 + 升级结果回传 /
+ * 0x26 修正配置包版本硬编码（改用 FIRMWARE_VERSION）并递增版本，便于验证 OTA /
+ * 0x27 修复 MCUboot LFCLK 时钟源（改内部 RC），使 app 能正常启动、OTA 生效
+ * （每版递增，用于 OTA 升级成功与否的可验证标记） */
+#define FIRMWARE_VERSION 0x27U
 #else
 #define FIRMWARE_VERSION 0x20U /* 支持 0x31 CRC 块传图（>= 0x20） */
 #endif
@@ -163,6 +169,15 @@ static struct gallery_pending gallery_pending;
 static struct k_spinlock gallery_lock;
 static void gallery_work_handler(struct k_work *work);
 static K_WORK_DEFINE(gallery_work, gallery_work_handler);
+
+/* 图库刷图专用工作队列。刷一帧要 1~2 秒，若跑在 system workqueue
+ * （CONFIG_SYSTEM_WORKQUEUE_PRIORITY=-1，协作级）会抢占并饿死 BLE RX
+ * 线程，导致 supervision timeout 断链。这里用抢占式低优先级线程，
+ * 刷图期间 BLE 事件可随时抢占，链路不会超时。
+ */
+#define GALLERY_WQ_STACK_SIZE 1024
+static K_THREAD_STACK_DEFINE(gallery_wq_stack, GALLERY_WQ_STACK_SIZE);
+static struct k_work_q gallery_wq;
 
 static void queue_gallery(const uint8_t *packet, size_t length,
 			  struct bt_conn *conn);
@@ -443,9 +458,13 @@ static void epd_work_handler(struct k_work *work)
 		epd_154d_init();
 		/* 网页端在 RX 通知中读取屏幕配置和传输参数。 */
 		{
+			/* 第 8 字节为固件版本：必须与 FIRMWARE_VERSION 一致，
+			 * 否则即使 OTA swap 成功，网页「收到配置」仍显示旧版本，
+			 * 让人误判升级失败。改为直接引用宏，杜绝再次写死。 */
 			static const uint8_t epd_web_config[] = {
 				0x14U, 0x13U, 0x06U, 0x05U, 0x04U, 0x03U, 0x02U,
-				0x23U, 0xffU, 0xffU, 0x07U, 0x01U, 0x00U, 0xffU,
+				(uint8_t)FIRMWARE_VERSION, 0xffU, 0xffU, 0x07U,
+				0x01U, 0x00U, 0xffU,
 			};
 			static const uint8_t epd_web_fid[] = "FID=DONGSHAN";
 			static const uint8_t epd_web_mtu[] = "mtu=244";
@@ -542,7 +561,10 @@ static void queue_gallery(const uint8_t *packet, size_t length,
 	gallery_conn = conn;
 	k_spin_unlock(&gallery_lock, key);
 
-	(void)k_work_submit(&gallery_work);
+	/* 提交到专用低优先级队列，而非协作级 system workqueue；
+	 * 刷图期间 BLE RX 线程可抢占，避免刷一帧就断链。
+	 */
+	(void)k_work_submit_to_queue(&gallery_wq, &gallery_work);
 }
 #endif /* CONFIG_APP_GALLERY */
 
@@ -651,11 +673,18 @@ static void epd_disconnected(struct bt_conn *conn, uint8_t reason)
 	schedule_adv_restart();
 }
 
+/* EPD 刷一帧需 1~2 秒（自测试图/整幅图库），期间 system workqueue 被刷图
+ * 占用，BLE 从机若 supervision timeout 偏短就会因链路超时断连。
+ * 连接建立后无条件请求一次足够宽松的参数：timeout=2000 units = 20 秒，
+ * 足以覆盖任何一次刷图；interval=24(30ms)/latency=0 保持响应及时。
+ * 每连接仅请求一次，被对端拒绝也不重试（SoftDevice 单飞行限制）。
+ */
+#define EPD_CONN_SUPERVISION_TIMEOUT 2000U
+
 static void epd_param_work_handler(struct k_work *work)
 {
 	struct bt_conn *conn = epd_conn;
 
-	/* 连接已断开则放弃；防御请求每连接最多一次 */
 	if (conn == NULL || param_defense_requested) {
 		return;
 	}
@@ -664,13 +693,13 @@ static void epd_param_work_handler(struct k_work *work)
 		.interval_min = 24U,
 		.interval_max = 24U,
 		.latency = 0U,
-		.timeout = 500U,
+		.timeout = EPD_CONN_SUPERVISION_TIMEOUT,
 	};
 	int err = bt_conn_le_param_update(conn, &defense);
 
 	param_defense_requested = true;
-	LOG_WRN("supervision timeout too short (%u), requested "
-		"timeout=500 units ret=%d", last_timeout, err);
+	LOG_INF("conn param upgrade: req timeout=%u units ret=%d (was=%u)",
+		EPD_CONN_SUPERVISION_TIMEOUT, err, last_timeout);
 }
 
 static void epd_conn_le_param_updated(struct bt_conn *conn, uint16_t interval,
@@ -681,14 +710,11 @@ static void epd_conn_le_param_updated(struct bt_conn *conn, uint16_t interval,
 
 	last_timeout = timeout;
 
-	/* 网页端请求的 supervision timeout 若短于 500ms，链路对任何一次
-	 * 处理延迟都极敏感（尤其 GATT 交互期间），作为从机防御性地请求
-	 * 一次更宽松的参数（每连接仅一次，被对端拒绝不重试）。
-	 * 请求经 system workqueue 延迟 100ms 执行，避免在 BT 回调内直接
-	 * 发起 connection update（SoftDevice Controller 对该操作有单飞行
-	 * 限制，与对端 LL 参数请求竞争可能导致状态异常）。
+	/* 连接参数协商完成后，无条件请求一次宽松的 supervision timeout，
+	 * 避免 EPD 刷图（1~2 秒占用 system workqueue）期间链路超时断开。
+	 * 经 system workqueue 延迟执行，避免在 BT 回调内直接发起 update。
 	 */
-	if (timeout < 50U && !param_defense_requested) {
+	if (!param_defense_requested) {
 		k_work_schedule(&epd_param_work, K_MSEC(100));
 	}
 }
@@ -802,6 +828,13 @@ int app_ble_epd_init(void)
 	k_work_init_delayable(&epd_work, epd_work_handler);
 	k_work_init_delayable(&epd_param_work, epd_param_work_handler);
 	k_work_init_delayable(&adv_restart_work, adv_restart_work_handler);
+#ifdef CONFIG_APP_GALLERY
+	/* 专用抢占式低优先级队列：刷图不饿死 BLE RX 线程 */
+	k_work_queue_init(&gallery_wq);
+	k_work_queue_start(&gallery_wq, gallery_wq_stack,
+			   K_THREAD_STACK_SIZEOF(gallery_wq_stack),
+			   K_PRIO_PREEMPT(7), NULL);
+#endif
 	adv_restart_left = 0U;
 	epd_transfer_reset(&epd_transfer_state);
 	memset(&epd_pending, 0, sizeof(epd_pending));

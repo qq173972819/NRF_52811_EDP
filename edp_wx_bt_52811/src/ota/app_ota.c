@@ -33,6 +33,10 @@ LOG_MODULE_REGISTER(app_ota, CONFIG_LOG_DEFAULT_LEVEL);
 #define OTA_RESULT_FLASH_ERROR 4U
 #define OTA_RESULT_BUSY 5U
 #define OTA_RESULT_VERIFY_ERROR 6U
+#define OTA_RESULT_BAD_HEADER 7U
+
+/* MCUboot image header magic, stored little-endian as 3d b8 f3 96. */
+#define MCUBOOT_HEADER_MAGIC 0x96f3b83dU
 
 #define OTA_ACK_OK 0x01U
 #define OTA_ACK_CRC_ERROR 0x02U
@@ -281,6 +285,25 @@ static void ota_handle_apply(struct ota_pending *pending)
 			ota_running_crc, ota_expected_crc);
 		ota_notify_status(pending->conn, ota_state, ota_result);
 		return;
+	}
+
+	/* 校验 slot1 里的镜像头：必须是带 MCUboot header 的签名固件。
+	 * 若误传未签名的 zephyr.bin（头部全 0），CRC 仍会通过，但 MCUboot
+	 * 重启后会因镜像头无效而拒绝 swap，表现为「升级成功但版本不变」。
+	 * 这里提前拦截并通过状态包回传，便于网页明确指出传错文件。 */
+	{
+		uint8_t header[4];
+		int hdr_rc = flash_area_read(ota_area, 0, header, sizeof(header));
+
+		if (hdr_rc < 0 || read_le32(header) != MCUBOOT_HEADER_MAGIC) {
+			ota_state = OTA_STATE_ERROR;
+			ota_result = OTA_RESULT_BAD_HEADER;
+			LOG_ERR("OTA bad image header in slot1 (rc=%d): "
+				"%02x %02x %02x %02x", hdr_rc,
+				header[0], header[1], header[2], header[3]);
+			ota_notify_status(pending->conn, ota_state, ota_result);
+			return;
+		}
 	}
 
 	err = boot_request_upgrade(1);

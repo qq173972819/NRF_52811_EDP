@@ -72,6 +72,12 @@ bool app_gallery_handle_rx(const uint8_t *packet, size_t length);
 typedef void (*app_gallery_notify_cb)(const uint8_t *data, size_t length);
 void app_gallery_set_notify(app_gallery_notify_cb cb);
 
+/* 图库配置/图片变更回调（由电源层注册，用于重启轮播定时器）。
+ * 在模式、间隔、当前位置、图片内容发生变化时触发。
+ */
+typedef void (*app_gallery_changed_cb)(void);
+void app_gallery_set_changed_cb(app_gallery_changed_cb cb);
+
 #ifdef __cplusplus
 }
 #endif

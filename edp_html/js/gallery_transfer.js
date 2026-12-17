@@ -11,7 +11,9 @@
  *   0x56 WRITE_END [idx]           提交图槽
  *   0x57 ERASE_ALL                 清空图库
  *
- * 状态响应 0xB2: [0xB2][mode][count][current][interval][valid_mask][r][r]
+ * 状态响应 0xB2: [0xB2][mode][count][current][interval][valid_mask][last_show][show_err]
+ *   last_show = 最近刷过的图槽号，0xFF 表示尚未刷过
+ *   show_err  = 刷图错误码绝对值，0 表示成功
  */
 
 const GalleryCmd = {
@@ -89,11 +91,18 @@ const GalleryTransfer = {
             current: data[3],
             interval: data[4],
             validMask: data[5],
+            lastShow: data.length > 6 ? data[6] : 0xFF,
+            showError: data.length > 7 ? data[7] : 0,
         };
         this.lastInfo = info;
+        let showText = '尚未刷过';
+        if (info.lastShow !== 0xFF) {
+            showText = `槽${info.lastShow} ${info.showError === 0 ? '成功' :
+                '失败(err=' + info.showError + ')'}`;
+        }
         this.log(`[图库] 状态: 模式=${info.mode === GalleryMode.CAROUSEL ? '轮播' : '单图'}, ` +
                  `图片数=${info.count}, 当前=${info.current}, 间隔=${info.interval}分, ` +
-                 `有效掩码=0x${info.validMask.toString(16)}`);
+                 `有效掩码=0x${info.validMask.toString(16)}, 刷图=${showText}`);
         if (this.onStatus) this.onStatus(info);
         return true;
     },

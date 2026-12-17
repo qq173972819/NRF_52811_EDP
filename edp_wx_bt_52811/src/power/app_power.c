@@ -62,6 +62,9 @@ static K_WORK_DELAYABLE_DEFINE(carousel_work, carousel_work_handler);
 /* 轮播低功耗循环：RTC 定时唤醒 -> 读下一张刷屏 -> 保存位置 -> 继续睡眠。
  * System OFF 无 RTC 无法定时，因此轮播态用 System ON 的 k_sleep：
  * CPU 与 BLE 均空闲，仅低频 RTC 保持运行，功耗远低于正常广播态。
+ *
+ * 定时器从上电/配置生效起就开始计时（不再等 5 分钟自动关机），
+ * 这样设 1 分钟就能每 1 分钟切图；5 分钟后只关 BLE，不打断这个循环。
  */
 static void carousel_work_handler(struct k_work *work)
 {
@@ -91,6 +94,38 @@ static void carousel_work_handler(struct k_work *work)
 
 	(void)k_work_reschedule(&carousel_work,
 				K_MSEC((uint32_t)info.interval_min * 60U * 1000U));
+}
+
+/* 按当前图库配置重排轮播定时器：轮播有效时启动/重启，否则取消。
+ * 上传一张、跳转、改模式/间隔都会调用，确保计时从最后一次操作算起。
+ */
+static void carousel_rearm(void)
+{
+	struct app_gallery_info info;
+
+	if (!power_is_active() || app_power_shutdown_pending()) {
+		return;
+	}
+	if (app_gallery_get_info(&info) < 0) {
+		return;
+	}
+	if (info.mode == APP_GALLERY_MODE_CAROUSEL && info.count > 0U &&
+	    info.interval_min > 0U) {
+		(void)k_work_reschedule(
+			&carousel_work,
+			K_MSEC((uint32_t)info.interval_min * 60U * 1000U));
+		LOG_INF("Carousel rearmed: every %u min", info.interval_min);
+	} else {
+		(void)k_work_cancel_delayable(&carousel_work);
+		LOG_INF("Carousel stopped (mode=%u count=%u)",
+			info.mode, info.count);
+	}
+}
+
+/* 图库内容/配置变化时由 app_gallery 调用 */
+static void gallery_changed_handler(void)
+{
+	carousel_rearm();
 }
 #endif /* CONFIG_APP_GALLERY */
 
@@ -122,12 +157,11 @@ static void auto_off_work_handler(struct k_work *work)
 		if (app_gallery_get_info(&info) == 0 &&
 		    info.mode == APP_GALLERY_MODE_CAROUSEL &&
 		    info.count > 0U && info.interval_min > 0U) {
-			LOG_INF("Carousel mode: BLE off, low-power RTC sleep %u min",
-				info.interval_min);
-			(void)k_work_reschedule(
-				&carousel_work,
-				K_MSEC((uint32_t)info.interval_min * 60U * 1000U));
-			return; /* 不进 System OFF，保持 RTC 定时能力 */
+			/* 轮播定时器已由上电/配置时启动，这里只关 BLE，
+			 * 不重新计时也不进 System OFF（后者没有 RTC）。
+			 */
+			LOG_INF("Carousel mode: BLE off, RTC timer keeps running");
+			return;
 		}
 	}
 #endif
@@ -172,6 +206,12 @@ int app_power_init(void)
 	}
 
 	LOG_INF("Auto power-off armed: %u ms", POWER_AUTO_OFF_TIMEOUT_MS);
+
+#ifdef CONFIG_APP_GALLERY
+	/* 上电即按保存的间隔启动轮播；后续图库操作通过回调重排定时器 */
+	app_gallery_set_changed_cb(gallery_changed_handler);
+	carousel_rearm();
+#endif
 	return 0;
 }
 

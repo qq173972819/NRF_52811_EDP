@@ -36,3 +36,9 @@ ninja_out*.log
 Thumbs.db
 desktop.ini
 .DS_Store
+
+# ================== J-Link 临时诊断产物 ==================
+# 排查 MCUboot 启动时用 J-Link Commander 抓的脚本与寄存器输出，
+# 仅本地留档，不入库（含 J-Link 序列号等本机信息）。
+diag*.jlink
+diag*_out.txt

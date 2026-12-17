@@ -36,7 +36,9 @@
 LOG_MODULE_REGISTER(app_ble_epd, CONFIG_LOG_DEFAULT_LEVEL);
 
 #ifdef CONFIG_APP_OTA
-#define FIRMWARE_VERSION 0x21U /* 0x20 CRC 块传图 + 0x21 BLE OTA */
+/* 0x21 BLE OTA / 0x27 修复 MCUboot LFCLK 时钟源（内部 RC），使 app 能启动、OTA 生效。
+ * 每版递增，用于 OTA 升级成功与否的可验证标记。 */
+#define FIRMWARE_VERSION 0x27U
 #else
 #define FIRMWARE_VERSION 0x20U /* 支持 0x31 CRC 块传图（>= 0x20） */
 #endif
@@ -456,9 +458,11 @@ static void epd_work_handler(struct k_work *work)
 		epd_154d_init();
 		/* 网页端在 RX 通知中读取屏幕配置和传输参数。 */
 		{
+			/* 第 8 字节为固件版本，引用宏避免写死后误判升级结果。 */
 			static const uint8_t epd_web_config[] = {
 				0x14U, 0x13U, 0x06U, 0x05U, 0x04U, 0x03U, 0x02U,
-				0x15U, 0xffU, 0xffU, 0x07U, 0x01U, 0x00U, 0xffU,
+				(uint8_t)FIRMWARE_VERSION, 0xffU, 0xffU, 0x07U,
+				0x01U, 0x00U, 0xffU,
 			};
 			static const uint8_t epd_web_fid[] = "FID=HUAWEI_A1";
 			static const uint8_t epd_web_mtu[] = "mtu=244";

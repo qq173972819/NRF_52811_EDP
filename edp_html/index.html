@@ -47,7 +47,8 @@
                 <label for="firmwareFile">固件文件:</label>
                 <input id="firmwareFile" type="file" accept=".bin,application/octet-stream">
                 <button id="otabutton" type="button" class="primary" onclick="startFirmwareUpgrade()">固件升级</button>
-                <span>请选择构建产物 zephyr.signed.bin；是否支持升级由设备端决定</span>
+                <button id="otaClearLogBtn" type="button" class="secondary" onclick="clearLog()">清空日志</button>
+                <span>请选 zephyr.signed.bin（带 MCUboot 头）；升级中断链不会清日志，可先看完整日志再手动清空</span>
             </div>
         </div>
     </fieldset>
@@ -63,22 +64,81 @@
             </div>
             <div class="flex-group">
                 <label for="galleryInterval">轮播间隔(分钟):</label>
-                <input type="number" id="galleryInterval" value="10" min="1" max="255">
+                <input type="number" id="galleryInterval" value="1" min="1" max="255">
                 <button id="galleryApplyBtn" type="button" class="primary" onclick="galleryApply()">应用设置</button>
+            </div>
+        </div>
+        <!-- 编辑区：选图 -> 旋转/缩放/移动 -> 确认生成抖动图 -->
+        <div class="flex-container">
+            <div class="flex-group">
+                <label for="galleryFiles">选择图片(单张，可旋转缩放):</label>
+                <input id="galleryFiles" type="file" accept=".png,.jpg,.bmp,.webp,.jpeg" onchange="galleryLoadImage(this)">
+            </div>
+            <div class="flex-group">
+                <label for="galleryDitherMode">抖动模式(调色板):</label>
+                <select id="galleryDitherMode">
+                    <option value="fourColor" selected>四色(黑白红黄)</option>
+                    <option value="threeColor">三色(黑白红)</option>
+                    <option value="blackWhiteColor">双色(黑白)</option>
+                </select>
+            </div>
+            <div class="flex-group">
+                <label for="galleryDitherAlg">抖动算法:</label>
+                <select id="galleryDitherAlg">
+                    <option value="hybrid" selected>★ 混合 (Hybrid)</option>
+                    <option value="sierraLite">Sierra Lite</option>
+                    <option value="burkes">Burkes</option>
+                    <option value="twoRowSierra">Two-Row Sierra</option>
+                    <option value="ostromoukhov">Ostromoukhov</option>
+                    <option value="linearLightSierra">Linear Light Sierra</option>
+                    <option value="floydSteinberg">Floyd-Steinberg</option>
+                    <option value="atkinson">Atkinson</option>
+                    <option value="bayer">Bayer</option>
+                    <option value="stucki">Stucki</option>
+                    <option value="jarvis">Jarvis-Judice-Ninke</option>
+                    <option value="blueNoise">蓝噪声</option>
+                    <option value="riemersma">Riemersma</option>
+                    <option value="diagonal">对角线有序</option>
+                    <option value="none">无抖动</option>
+                </select>
+            </div>
+        </div>
+        <div class="flex-container gallery-edit-row" style="align-items:flex-start;">
+            <div class="flex-group" style="text-align:center;">
+                <canvas id="galleryEditCanvas" width="200" height="200" style="border:1px solid #888; background:#fff; cursor:grab; touch-action:none;"></canvas>
+                <div style="font-size:12px;color:#666;">编辑预览 200x200（滚轮缩放 / 拖动移动）</div>
+            </div>
+            <div class="flex-group">
+                <div>旋转（按钮）/ 缩放与移动（直接在图上操作）：</div>
+                <div class="flex-container">
+                    <button type="button" class="secondary" onclick="galleryEditRotate()">↻ 旋转90°</button>
+                </div>
+                <div style="font-size:12px;color:#666;">鼠标：滚轮缩放、按住拖动移动；触屏：双指缩放、单指拖动</div>
+                <div class="flex-container">
+                    <button id="galleryGenerateBtn" type="button" class="primary" onclick="galleryGenerate()">确认生成抖动图</button>
+                    <span id="galleryEditHint" style="font-size:12px;color:#666;"></span>
+                </div>
+            </div>
+        </div>
+        <!-- 已生成的图：横向一行 3 张，右上角删除 -->
+        <div class="flex-container">
+            <div class="flex-group" style="width:100%;">
+                <label>待上传图片 <b id="galleryPendingCount">0</b>/5：</label>
+                <div id="galleryThumbs" style="display:grid; grid-template-columns:repeat(3, 110px); gap:10px; margin-top:6px;"></div>
             </div>
         </div>
         <div class="flex-container">
             <div class="flex-group">
-                <label for="galleryFiles">选择图片(最多5张,自动缩放200x200):</label>
-                <input id="galleryFiles" type="file" accept=".png,.jpg,.bmp,.webp,.jpeg" multiple>
-                <button id="galleryUploadBtn" type="button" class="primary" onclick="galleryUpload()">上传图片</button>
+                <button id="galleryUploadBtn" type="button" class="primary" onclick="galleryUploadAll()">确认上传全部</button>
+                <button id="galleryClearPendingBtn" type="button" class="secondary" onclick="galleryClearPending()">清空待上传</button>
+                <span>上传完自动刷第 1 张并把位置设为第 1 张</span>
             </div>
         </div>
         <div class="flex-container">
             <div class="flex-group">
                 <label for="galleryCurrent">当前图(0-4):</label>
                 <input type="number" id="galleryCurrent" value="0" min="0" max="4">
-                <button id="gallerySetCurrentBtn" type="button" class="secondary" onclick="gallerySetCurrent()">跳转</button>
+                <button id="gallerySetCurrentBtn" type="button" class="secondary" onclick="gallerySetCurrent()">跳转(立即刷图)</button>
                 <button id="galleryQueryBtn" type="button" class="secondary" onclick="galleryQuery()">查询状态</button>
                 <button id="galleryEraseBtn" type="button" class="secondary" onclick="galleryErase()">清空图库</button>
             </div>
@@ -550,8 +610,8 @@
 <script type="text/javascript" src="js/epd_format.js?v=20251109"></script>
 <script type="text/javascript" src="js/app_protocol.js?v=20260131_2"></script>
 <script type="text/javascript" src="js/ota_transfer.js?v=20261201"></script>
-<script type="text/javascript" src="js/gallery_transfer.js?v=20261214"></script>
-<script type="text/javascript" src="js/main.js?v=20261214"></script>
+<script type="text/javascript" src="js/gallery_transfer.js?v=20261216"></script>
+<script type="text/javascript" src="js/main.js?v=20261216c"></script>
 <script type="text/javascript">
 function checkDebugModeDo(value) {
     const link = document.getElementById('debug-toggle');

@@ -295,7 +295,13 @@ const OtaTransfer = (() => {
                 const applied = await waitForStatus(s =>
                     s[1] === STATE.APPLYING || s[1] === STATE.ERROR, 5000);
                 if (applied[1] === STATE.ERROR) {
-                    throw new Error('设备校验失败，result=' + applied[2]);
+                    const rc = applied[2];
+                    const rcText = {
+                        1: '长度错误', 2: '状态错误', 3: 'CRC错误',
+                        4: 'Flash写入错误', 5: '忙', 6: '校验失败',
+                        7: '镜像头无效（传错文件！应用 zephyr.signed.bin，不是 zephyr.bin/.hex）'
+                    }[rc] || ('未知 result=' + rc);
+                    throw new Error('设备拒绝升级: ' + rcText + ' (result=' + rc + ')');
                 }
             } catch (e) {
                 if (e.message.includes('超时')) {

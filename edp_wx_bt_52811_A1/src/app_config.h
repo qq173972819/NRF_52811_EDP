@@ -11,7 +11,7 @@
 /* 上电自检图：白底 + 黑白红黄四色块 + 文字，验证 EPD 初始化/写行/刷新链路。
  * 1 = 上电刷一次测试图并 LED 快闪 3 下；0 = 上电不刷屏，保持上次画面。 */
 #ifndef APP_FEATURE_SELF_TEST_PATTERN
-#define APP_FEATURE_SELF_TEST_PATTERN 1
+#define APP_FEATURE_SELF_TEST_PATTERN 0
 #endif
 
 /* 5 分钟后自动关闭 BLE 并进入 System OFF（按 P0.21 nRESET 复位重新计时）。

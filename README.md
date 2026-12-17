@@ -212,7 +212,7 @@ python -m http.server 8000
 
 然后在 Chrome / Edge（不支持 Firefox、Safari）点「连接」，选择 `NRF_EDP_xxxx`。
 
-若连接的是 nRF52832 OTA 固件（版本 `0x21`），页面下方「固件升级」区域会启用：选择 `zephyr.signed.bin` 后点「固件升级」即可分块升级，详见「BLE OTA」章节。
+若连接的是 nRF52832 OTA 固件（当前版本 `0x27`，启用阈值为 ≥ `0x21`），页面下方「固件升级」区域会启用：选择 `zephyr.signed.bin` 后点「固件升级」即可分块升级，详见「BLE OTA」章节。
 
 ### 端侧参数
 
@@ -245,11 +245,11 @@ python -m http.server 8000
 ```
 索引  0     1     2     3     4     5     6     7     8     9    10    11    12    13
 含义  ────────── 引脚配置 ──────────   驱动ID  保留  保留  ...   ...   ...   ...
-示例  0x14  0x13  0x06  0x05  0x04  0x03  0x02  0x23  0xff  0xff  0x07  0x01  0x00  0xff
+示例  0x14  0x13  0x06  0x05  0x04  0x03  0x02  0x27  0xff  0xff  0x07  0x01  0x00  0xff
 ```
 
 - `[0..6]` 引脚编号（依次 MOSI / CLK / CS / DC / RST / BUSY / BAT ADC）
-- `[7]` 屏幕驱动 ID，`0x23` = GDEM0154F51H 1.54" 四色
+- `[7]` 固件版本（`FIRMWARE_VERSION`，当前 `0x27`），改为直接引用宏，不再硬编码，避免 OTA swap 成功后「收到配置」仍显示旧版本造成误判。网页也用这一字节匹配驱动预设；由于 1.54 四色屏的预设 ID 是 `23`，升到 `0x27` 后可能提示「驱动 ID 0x27 不在当前驱动预设中」——手动选「1.54寸 (四色, 26P)」即可，不影响刷图。固件版本的权威来源是 TX 特征读出的 `固件版本: 0xNN`。
 
 ### 指令
 
@@ -298,7 +298,7 @@ python -m http.server 8000
 
 ## BLE OTA（仅 nRF52832）
 
-nRF52832 OTA 固件的设备版本号是 `0x21`；nRF52811 仍是 `0x20`，没有 OTA 命令。网页只在「Web 协议 + 固件版本 ≥ 0x21 + 已连接」时启用「固件升级」按钮。
+nRF52832 OTA 固件的设备版本号是 `0x27`（主项目与 A0/A1 一致）；nRF52811 仍是 `0x20`，没有 OTA 命令。网页只在「Web 协议 + 固件版本 ≥ 0x21 + 已连接」时启用「固件升级」按钮，低于 `0x27` 会提示升级。
 
 ### Flash 分区
 
@@ -311,17 +311,36 @@ nRF52832 OTA 固件的设备版本号是 `0x21`；nRF52811 仍是 `0x20`，没�
 
 > slot 从 240 KB 缩到 192 KB 是为图库腾出 96 KB；应用约 150 KB、升级包约 150 KB，均可放入 192 KB slot。
 
-`SB_CONFIG_BOOT_SIGNATURE_TYPE_NONE=y` 表示关闭签名**校验**，但升级包仍必须是带 MCUboot 镜像头的 `zephyr.signed.bin`；普通 `zephyr.bin` 会被 MCUboot 拒绝。OTA 写入 `slot1`，`OTA_APPLY` 校验通过后调用 `boot_request_upgrade(1)` 并复位，再由 MCUboot 以 overwrite 模式把新镜像复制到 `slot0`。
+`SB_CONFIG_BOOT_SIGNATURE_TYPE_NONE=y` 表示关闭签名**校验**，但升级包仍必须是带 MCUboot 镜像头的 `zephyr.signed.bin`（前 4 字节 `3d b8 f3 96`）；普通 `zephyr.bin`（头部全 0）、`.hex`、`.elf` 会被拒绝。OTA 写入 `slot1`，`OTA_APPLY` 校验通过后调用 `boot_request_upgrade(1)` 并复位，再由 MCUboot 以 overwrite 模式把新镜像复制到 `slot0`。
+
+> **传错文件的典型症状**：`zephyr.bin` 未签名、无 MCUboot 头。若用它升级，分块传输与 CRC32 都会全部"成功"，但 MCUboot 重启后判定 slot1 镜像头无效、拒绝 swap，表现为「升级完成但版本不变」。为此做了双重拦截：① 网页升级前校验文件头 magic，不满足直接拒绝；② 设备端 `OTA_APPLY` 校验 slot1 镜像头，失败回传 `result=7`（镜像头无效）。另外，OTA 完成后设备主动断开**不再清空网页日志**，便于查看完整升级过程，日志只由「清空日志」按钮手动清除。
 
 ### 网页操作
 
-1. 用 nRF52832 OTA 固件启动设备，网页连接后日志应显示 `固件版本: 0x21`。
+1. 用 nRF52832 OTA 固件启动设备，网页连接后日志应显示 `固件版本: 0x27`（旧版会显示更小的数值）。
 2. 在「固件升级」区域选择 `build_52832/edp_wx_bt_52811/zephyr/zephyr.signed.bin`。
 3. 点「固件升级」。网页会请求 MTU 247，按 236 字节分块发送，等待每块 `0xB1` 确认。
-4. 全部块确认后发送 `0x43 OTA_APPLY`，设备校验 CRC32、标记升级并自动重启。
-5. 重新连接后可读取 TX 特征确认版本号已变为新固件的值。
+4. 全部块确认后发送 `0x43 OTA_APPLY`，设备校验 CRC32 与 slot1 镜像头、标记升级并自动重启。
+5. 重新连接后读取 TX 特征，`固件版本` 应变为新固件的值（`0x26` → `0x27` 已实测通过）。每次发布都会递增 `FIRMWARE_VERSION`、`CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION` 与网页 `WEB_BUILD`，便于验证 OTA 是否真的生效。
 
 > 升级包最大 192 KiB；文件不足 4 字节倍数时网页会在尾部补 `0x00`，并把补齐后的内容一起算 CRC32。升级期间不要断开蓝牙、关闭网页或让设备进入 5 分钟自动关机。若中途失败，重新连接后再传一次即可——下次 `OTA_START` 会重新擦除整个 `slot1`。
+
+> **最终根因 —— MCUboot LFCLK 时钟源错配（等外部晶振卡死）**：
+> 板子**没有焊 32.768 kHz 外部晶振**，app 的 `prj.conf` 用 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y`（内部 RC），但 MCUboot 是 sysbuild 下的**独立镜像，不读 app 的 prj.conf**，默认选了 `CONFIG_NRFX_CLOCK_LF_SRC_XTAL=y`（LFXO）。上电后 MCUboot 的 `z_nrf_clock_control_lf_on()` 一直等 LFXO 起振，卡死在 `arch_cpu_atomic_idle()` 的 `wfe`，app 永远得不到跳转 —— 表现为烧完 `merged.hex` 后完全不启动、RTT 零日志、屏幕无显示，OTA 从一开始就不生效；而 NoOta 裸机 app@0x0 没有 MCUboot 所以能正常跑。J-Link Commander 读寄存器可确认：PC 稳定停在 `arch_cpu_atomic_idle`，LR 指向 `z_nrf_clock_control_lf_on`，`RESETREAS=0`（从未复位）。
+> **修复**：新增 `sysbuild/mcuboot.conf`（sysbuild 会自动把 `<image>.conf` 注入对应子镜像），强制 `CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC=y`，使 MCUboot 与 app 时钟源一致。该文件同时开启 RTT 引导日志（`CONFIG_USE_SEGGER_RTT` / `CONFIG_RTT_CONSOLE` / `CONFIG_MCUBOOT_LOG_LEVEL_INF` / `CONFIG_BOOT_BANNER`）便于排障，并关闭 `CONFIG_FPROTECT` 与 `CONFIG_BOOT_VALIDATE_SLOT0` 两个诊断期阻断项。**主项目、A0、A1 三份 `sysbuild/mcuboot.conf` 内容一致**，修好后三者的 `merged.hex` 均已验证可启动、`0x26 → 0x27` OTA 实测通过。
+> 排查中曾逐一排除的假设：误传 `zephyr.bin`（镜像头、CRC32、SHA256 TLV 均验证合法）、CRC 分块累加不等价、分区地址错、`boot_request_upgrade` 缺失、防降级、TLV allow list、旧 240 KiB MCUboot 分区布局、FPROTECT/UICR、slot1 trailer —— 均不成立。
+
+### 线刷：一次烧录 merged.hex
+
+VS Code nRF Connect 插件和 J-Flash 每次 Flash 默认**整片擦除**，所以「先烧 `mcuboot.hex`、再烧 `zephyr.signed.hex`」会把第一次的 MCUboot 擦掉，表现为烧完不启动、无 RTT。正确做法是合并成单个 hex 一次烧录：
+
+```bash
+python edp_wx_bt_52811/merge_hex.py   # 生成 build_52832/merged.hex（MCUboot@0x0 + 签名 app@0x8000）
+```
+
+在插件 / J-Flash 里只选这一个 `merged.hex` 整片擦除烧录即可；或命令行 `west flash -d <APP>/build_52832` 由 sysbuild 一次写完。A0、A1 各有独立的 `build_52832/merged.hex`，不要混用。
+
+> 版本验证以两个地方为准，且已保证一致：① 连接日志 `固件版本: 0xNN`（TX 特征读 `FIRMWARE_VERSION`）；② `收到配置：14 13 06 05 04 03 02 NN ...` 的第 8 字节（现已改为直接引用 `FIRMWARE_VERSION`，不再硬编码）。当前最新版本为 `0x27`。此外 `imgtool` 签名语义版本（`CONFIG_MCUBOOT_IMGTOOL_SIGN_VERSION`）也随每次发布递增（当前 `0.0.27+0`），避免带防降级的 MCUboot 因版本相同而拒绝 swap。
 
 ### 命令（写入 EPD RX 特征）
 
@@ -345,7 +364,7 @@ nRF52832 OTA 固件的设备版本号是 `0x21`；nRF52811 仍是 `0x20`，没�
 | 块确认 | `0xB1` | `[block_id:2 LE][ack]` |
 
 `state`：`0` 空闲、`1` 擦除中、`2` 接收中、`3` 应用中、`4` 错误。
-`result`：`0` 成功、`1` 长度错误、`2` 状态错误、`3` CRC 错误、`4` Flash 错误、`5` 忙、`6` 校验失败。
+`result`：`0` 成功、`1` 长度错误、`2` 状态错误、`3` CRC 错误、`4` Flash 错误、`5` 忙、`6` 校验失败、`7` 镜像头无效（`OTA_APPLY` 前读 slot1 头 magic 不等于 `3d b8 f3 96`，通常是传错文件）。
 `ack`：`0x01` 成功、`0x02` 块 CRC 错误、`0x03` 重复块、`0x04` 状态错误、`0x05` Flash 错误。
 
 ## LED 状态含义
@@ -378,10 +397,19 @@ LED 显示层原来只在「模式发生变化」时才排工作项写引脚，�
 `CONFIG_APP_GALLERY=y` 时（仅 nRF52832，需 `gallery-storage` 分区），可在 Flash 中存 **最多 5 张** 200×200 四色图，按「单图 / 轮播」两种模式上电自动播放。网页「多图图库」面板负责上传与设置。
 
 - **存储**：图库区 96 KB = 2 页元数据 A/B 双备份 + 5 个 12 KB 图槽（前 10000 B 有效）。元数据掉电保存模式、图片数、当前位置、轮播间隔；A/B 双页轮换写入，避免掉电破坏唯一副本。
-- **上传**：网页把每张图缩放为 200×200、走现有四色抖动转 10000 B 2bpp，用 `0x54/0x55/0x56` 分块写入指定图槽（每块 CRC16），完成后 `0x50` 查询确认。
+- **上传**：网页图库面板先编辑后批量上传，最多 5 张：
+  1. 「选择图片」选一张 → 在编辑区调整 200×200 画面：**旋转**点「↻ 旋转90°」按钮；**缩放/移动**直接在图上操作（鼠标滚轮缩放、按住拖动移动；触屏双指缩放、单指拖动）。缩放不设上下限，可任意放大/缩小；
+  2. 选抖动模式（调色板）与抖动算法 → 点「确认生成抖动图」，生成 10000 B 四色 2bpp；
+  3. 生成的缩略图横向排列（一行 3 张）显示在列表里，右上角「×」可删除该图；重复 1~2 直到凑齐要传的图；
+  4. 点「确认上传全部」，用 `0x54/0x55/0x56` 分块把队列依次写入槽 0..N-1（每块 CRC16）；
+  5. 上传完自动发 `0x53` 把当前位置设为第 1 张并**立即刷屏**，同时重置轮播计时。
+
+  设备端每写完一张只保存数据并重置轮播计时，**不刷屏**；整组传完后由上位机统一刷第 1 张。点「跳转」会立即刷对应图。要覆盖旧图直接重新上传即可（旧槽会被擦除重写）。
 - **单图模式**（mode=0）：上电按保存的当前位置读图刷屏 → BLE 广播 5 分钟 → 关 BLE 进 **System OFF 深度睡眠，永不自动刷新**；按 P0.21 nRESET 复位后重新读图刷屏。
-- **轮播模式**（mode=1）：上电读图刷屏 → BLE 广播 5 分钟 → 关 BLE，进入 **System ON 低功耗 + RTC 定时**（System OFF 无 RTC，无法定时唤醒）：每 `interval` 分钟唤醒读下一张刷屏、保存位置，再睡。按复位可重新连上网页改图。
-- **注意**：轮播开始后 BLE 已关闭且不再广播，要改图/改设置必须按复位重新进入 5 分钟窗口。图库与 OTA 共存，OTA 升级不会擦除图库区。
+- **轮播模式**（mode=1）：**上电即启动轮播定时器**（不再等 5 分钟），每 `interval` 分钟唤醒读下一张刷屏、保存位置；BLE 广播 5 分钟后只关 BLE、不进 System OFF（后者无 RTC 无法定时），继续 System ON 低功耗定时切图。上传图片或改设置都会重排计时，从最后一次操作算起。按复位可重新连上网页改图。
+- **刷图诊断**：`0xB2` 状态包最后两字节回传最近一次刷图结果——倒数第 2 字节为图槽号（`0xFF` = 尚未刷过），最后 1 字节为错误码绝对值（`0` = 成功）。网页「查询状态」日志末尾显示 `刷图=槽N 成功` 或 `刷图=槽N 失败(err=X)`；跳转后 LED 快闪表示刷屏命令已成功执行。若显示失败，可据此错误码定位（22=参数无效、110=总线超时、5=I/O 错误）。
+- **注意**：5 分钟后 BLE 已关闭且不再广播，要改图/改设置必须按复位重新进入 5 分钟窗口。图库与 OTA 共存，OTA 升级不会擦除图库区。
+- **固件版本与升级验证**：当前固件版本 `0x27`（`0x26` = 配置包版本改引用 `FIRMWARE_VERSION`；`0x25` = OTA apply 增加 slot1 镜像头校验；`0x24` = 刷图移到独立低优先级队列、修复刷图断链；`0x23` = 图库批量上传只刷首图但刷图会断链；`0x21` = 仅 BLE OTA 的旧版）。`0x27` 修复了 MCUboot LFCLK 时钟源（XTAL→RC），是首个 OTA 与线刷都真正可用的版本。网页连接时打印 `固件版本: 0xXX`；若低于 `0x27` 会提示升级。OTA 请用 `build_52832/edp_wx_bt_52811/zephyr/zephyr.signed.bin`（不是 `.hex`/`.elf`，也不是根目录 `build/` 下 52811 的包），升级后重新连接，「固件版本」应变为 `0x27`。网页升级前会校验文件头 magic，选错文件立即拦截；升级中断链不清日志，可先看完整日志再点「清空日志」。
 
 ## 电源管理
 

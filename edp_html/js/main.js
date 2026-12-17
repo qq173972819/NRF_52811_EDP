@@ -22,7 +22,7 @@ const APP_BUILD_DATE = '2026-03-31';
 let ditherBrightness = 1.0;    // 亮度系数
 let otaBusy = false;           // BLE OTA 升级进行中
 let otaLastReason = '';        // 上次 OTA 按钮禁用原因（避免日志刷屏）
-const WEB_BUILD = '20261214'; // 网页脚本构建标识，用于确认浏览器没用旧缓存
+const WEB_BUILD = '20261216c'; // 网页脚本构建标识，用于确认浏览器没用旧缓存
 
 // 蓝牙命令定义（与固件保持一致）
 const EpdCmd = {
@@ -123,8 +123,9 @@ function resetVariables() {
     txCharacteristic = null;
     cmdCharacteristic = null;
     msgIndex = 0;
-    const logEl = document.getElementById("log");
-    if (logEl) logEl.innerHTML = '';
+    /* 注意：不在这里清空日志。OTA 升级完成后设备会主动断开，
+     * 若在此清日志会把升级全过程的关键日志抹掉，无法排障。
+     * 日志只由用户点击「清空日志」按钮（clearLog）清除。 */
 }
 
 // ==================== 蓝牙写入（带防冲突锁）====================
@@ -802,6 +803,27 @@ async function startFirmwareUpgrade() {
         alert('请先选择固件文件 zephyr.signed.bin');
         return;
     }
+
+    /* 升级前先校验镜像头：只有 zephyr.signed.bin 的前 4 字节是
+     * MCUboot 镜像 magic（小端 3d b8 f3 96 = 0x96f3b83d）。
+     * 未签名的 zephyr.bin 头部是全 0，.hex 是 ASCII 文本。
+     * 传错文件会导致「传输/CRC 全部成功、但 MCUboot 拒绝 swap、
+     * 版本不变」——因此必须在发送前就拦截并明确提示。 */
+    let headerOk = false;
+    try {
+        const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+        headerOk = head.length === 4 && head[0] === 0x3d && head[1] === 0xb8 &&
+                   head[2] === 0xf3 && head[3] === 0x96;
+    } catch (e) {
+        headerOk = false;
+    }
+    if (!headerOk) {
+        addLog('❌ 固件文件无效: 缺少 MCUboot 镜像头（应为 zephyr.signed.bin，前4字节 3d b8 f3 96）');
+        alert('选错了固件文件！\n\n必须选带 MCUboot 头的签名固件：\n  edp_wx_bt_52811/build_52832/edp_wx_bt_52811/zephyr/zephyr.signed.bin\n\n不要选 zephyr.bin（未签名）、.hex 或 .elf。\n传错文件会导致传输成功但版本不变。');
+        return;
+    }
+    addLog(`[OTA] 文件头校验通过: ${file.name} (${file.size} 字节), magic=3d b8 f3 96`);
+
     if (!confirm(`确认升级固件？\n文件: ${file.name}\n大小: ${file.size} 字节\n\n升级过程中请不要断开蓝牙或关闭设备。`)) {
         return;
     }
@@ -836,6 +858,181 @@ async function startFirmwareUpgrade() {
 
 // ==================== 多图图库（1.54 / 52832） ====================
 let galleryBusy = false;
+
+/* 编辑画布状态：选一张图 -> 旋转/缩放/移动 -> 确认生成抖动图 */
+const galleryEdit = { img: null, rotation: 0, scale: 1, offsetX: 0, offsetY: 0 };
+/* 待上传队列：{ data: Uint8Array(10000), thumb: dataURL, name: string } */
+let galleryPending = [];
+
+function galleryEditCanvas() { return document.getElementById('galleryEditCanvas'); }
+
+function galleryFitScale(img) {
+    return Math.min(200 / img.width, 200 / img.height);
+}
+
+function galleryRenderEdit() {
+    const cv = galleryEditCanvas();
+    if (!cv) return;
+    const c = cv.getContext('2d', { willReadFrequently: true });
+    c.setTransform(1, 0, 0, 1, 0, 0);
+    c.fillStyle = '#ffffff';
+    c.fillRect(0, 0, cv.width, cv.height);
+    if (!galleryEdit.img) return;
+    c.save();
+    c.translate(100 + galleryEdit.offsetX, 100 + galleryEdit.offsetY);
+    c.rotate(galleryEdit.rotation * Math.PI / 180);
+    c.scale(galleryEdit.scale, galleryEdit.scale);
+    c.drawImage(galleryEdit.img, -galleryEdit.img.width / 2,
+                -galleryEdit.img.height / 2);
+    c.restore();
+}
+
+function galleryLoadImage(input) {
+    const file = input && input.files && input.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onerror = () => alert('读取文件失败: ' + file.name);
+    reader.onload = () => {
+        const img = new Image();
+        img.onerror = () => alert('解码图片失败: ' + file.name);
+        img.onload = () => {
+            galleryEdit.img = img;
+            galleryEdit.rotation = 0;
+            galleryEdit.scale = galleryFitScale(img);
+            galleryEdit.offsetX = 0;
+            galleryEdit.offsetY = 0;
+            galleryRenderEdit();
+            const hint = document.getElementById('galleryEditHint');
+            if (hint) hint.textContent = `已载入 ${file.name}`;
+            input.value = '';   /* 允许重复选同一文件 */
+        };
+        img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+}
+
+function galleryEditRotate() {
+    galleryEdit.rotation = (galleryEdit.rotation + 90) % 360;
+    galleryRenderEdit();
+}
+
+/* 缩放不设人为上限/下限：只保证 scale 为正、有限，避免画布绘制异常。
+ * 需要极小下限是因为 scale<=0 会让 drawImage 抛错，而不是为了限制大小。 */
+function gallerySanitizeScale() {
+    if (!isFinite(galleryEdit.scale) || galleryEdit.scale <= 0) {
+        galleryEdit.scale = galleryFitScale(galleryEdit.img);
+    }
+}
+
+function galleryEditZoom(factor) {
+    if (!galleryEdit.img) return;
+    galleryEdit.scale *= factor;
+    gallerySanitizeScale();
+    galleryRenderEdit();
+}
+
+function galleryEditPan(dx, dy) {
+    galleryEdit.offsetX += dx;
+    galleryEdit.offsetY += dy;
+    galleryRenderEdit();
+}
+
+function galleryEditReset() {
+    if (galleryEdit.img) galleryEdit.scale = galleryFitScale(galleryEdit.img);
+    galleryEdit.rotation = 0;
+    galleryEdit.offsetX = 0;
+    galleryEdit.offsetY = 0;
+    galleryRenderEdit();
+}
+
+/* 编辑画布手势：滚轮/双指缩放、鼠标拖动/单指移动（与下方单图裁剪区一致）。
+ * 旋转仍由按钮触发；缩放和移动不再提供按钮。 */
+const galleryGesture = { panning: false, lastX: 0, lastY: 0, lastDist: 0 };
+
+function galleryTouchDistance(touches) {
+    const dx = touches[0].clientX - touches[1].clientX;
+    const dy = touches[0].clientY - touches[1].clientY;
+    return Math.sqrt(dx * dx + dy * dy);
+}
+
+function galleryApplyZoom(factor) {
+    if (!galleryEdit.img) return;
+    galleryEdit.scale *= factor;
+    gallerySanitizeScale();
+    galleryRenderEdit();
+}
+
+function galleryBindEditGestures() {
+    const cv = galleryEditCanvas();
+    if (!cv || cv.dataset.gestureBound === '1') return;
+    cv.dataset.gestureBound = '1';
+
+    const endPan = () => {
+        galleryGesture.panning = false;
+        galleryGesture.lastDist = 0;
+        cv.style.cursor = 'grab';
+    };
+
+    cv.addEventListener('wheel', (e) => {
+        if (!galleryEdit.img) return;
+        e.preventDefault();
+        galleryApplyZoom(e.deltaY > 0 ? 0.9 : 1.1);
+    }, { passive: false });
+
+    cv.addEventListener('mousedown', (e) => {
+        if (!galleryEdit.img) return;
+        e.preventDefault();
+        galleryGesture.panning = true;
+        galleryGesture.lastX = e.clientX;
+        galleryGesture.lastY = e.clientY;
+        cv.style.cursor = 'grabbing';
+    });
+    cv.addEventListener('mousemove', (e) => {
+        if (!galleryGesture.panning || !galleryEdit.img) return;
+        galleryEdit.offsetX += e.clientX - galleryGesture.lastX;
+        galleryEdit.offsetY += e.clientY - galleryGesture.lastY;
+        galleryGesture.lastX = e.clientX;
+        galleryGesture.lastY = e.clientY;
+        galleryRenderEdit();
+    });
+    cv.addEventListener('mouseup', endPan);
+    cv.addEventListener('mouseleave', endPan);
+
+    cv.addEventListener('touchstart', (e) => {
+        if (!galleryEdit.img) return;
+        e.preventDefault();
+        if (e.touches.length === 1) {
+            galleryGesture.panning = true;
+            galleryGesture.lastX = e.touches[0].clientX;
+            galleryGesture.lastY = e.touches[0].clientY;
+            galleryGesture.lastDist = 0;
+        } else if (e.touches.length === 2) {
+            galleryGesture.panning = false;
+            galleryGesture.lastDist = galleryTouchDistance(e.touches);
+        }
+    }, { passive: false });
+    cv.addEventListener('touchmove', (e) => {
+        if (!galleryEdit.img) return;
+        e.preventDefault();
+        if (e.touches.length === 1 && galleryGesture.panning) {
+            galleryEdit.offsetX += e.touches[0].clientX - galleryGesture.lastX;
+            galleryEdit.offsetY += e.touches[0].clientY - galleryGesture.lastY;
+            galleryGesture.lastX = e.touches[0].clientX;
+            galleryGesture.lastY = e.touches[0].clientY;
+            galleryRenderEdit();
+        } else if (e.touches.length === 2) {
+            const dist = galleryTouchDistance(e.touches);
+            if (galleryGesture.lastDist > 0) {
+                galleryApplyZoom(dist / galleryGesture.lastDist);
+            }
+            galleryGesture.lastDist = dist;
+        }
+    }, { passive: false });
+    cv.addEventListener('touchend', endPan);
+    cv.addEventListener('touchcancel', endPan);
+}
+
+galleryBindEditGestures();
 
 function galleryEnsureReady() {
     if (typeof GalleryTransfer === 'undefined') {
@@ -896,67 +1093,119 @@ async function galleryErase() {
     }
 }
 
-/* 把一个 File 转成 200x200 的 2bpp（10000 字节），复用现有四色抖动流程 */
-function galleryFileTo2bpp(file) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onerror = () => reject(new Error('读取文件失败: ' + file.name));
-        reader.onload = () => {
-            const img = new Image();
-            img.onerror = () => reject(new Error('解码图片失败: ' + file.name));
-            img.onload = () => {
-                const tmp = document.createElement('canvas');
-                tmp.width = 200;
-                tmp.height = 200;
-                const tctx = tmp.getContext('2d', { willReadFrequently: true });
-                tctx.fillStyle = '#ffffff';
-                tctx.fillRect(0, 0, 200, 200);
-                tctx.drawImage(img, 0, 0, 200, 200);
-                const imageData = tctx.getImageData(0, 0, 200, 200);
-                const data = processImageData(imageData, 'fourColor');
-                if (data.length !== 10000) {
-                    reject(new Error('转换后数据长度异常: ' + data.length));
-                    return;
-                }
-                resolve(data);
-            };
-            img.src = reader.result;
-        };
-        reader.readAsDataURL(file);
-    });
+/* 把编辑画布当前 200x200 内容按所选抖动模式/算法转成四色 2bpp（10000 字节），
+ * 并生成缩略图 dataURL 供列表预览。其它调色板先按所选模式抖动，
+ * 最后统一映射成四色 2bpp，保证图槽固定 10000 字节。
+ */
+function galleryGenerate() {
+    if (!galleryEdit.img) {
+        alert('请先选择一张图片');
+        return;
+    }
+    if (galleryPending.length >= 5) {
+        alert('最多 5 张；可删除已有图后再生成');
+        return;
+    }
+    const cv = galleryEditCanvas();
+    const imageData = cv.getContext('2d', { willReadFrequently: true })
+                        .getImageData(0, 0, 200, 200);
+    const colorMode = document.getElementById('galleryDitherMode').value;
+    const alg = document.getElementById('galleryDitherAlg').value;
+    try {
+        const processed = processImageDataWithUI(imageData, { colorMode, alg });
+        const data = processImageData(processed, 'fourColor');
+        if (data.length !== 10000) {
+            throw new Error('转换后数据长度异常: ' + data.length);
+        }
+        /* 用设备端真实四色映射生成缩略图 */
+        const preview = decodeProcessedData(data, 200, 200, 'fourColor');
+        const thumbCv = document.createElement('canvas');
+        thumbCv.width = 100;
+        thumbCv.height = 100;
+        const tctx = thumbCv.getContext('2d');
+        const fullCv = document.createElement('canvas');
+        fullCv.width = 200;
+        fullCv.height = 200;
+        fullCv.getContext('2d').putImageData(preview, 0, 0);
+        tctx.drawImage(fullCv, 0, 0, 100, 100);
+        galleryPending.push({
+            data: data,
+            thumb: thumbCv.toDataURL('image/png'),
+            name: `第 ${galleryPending.length + 1} 张`
+        });
+        galleryRenderThumbs();
+        addLog(`✅ 已生成抖动图，待上传 ${galleryPending.length}/5`);
+    } catch (e) {
+        addLog('❌ 生成抖动图失败: ' + (e && e.message ? e.message : e));
+    }
 }
 
-async function galleryUpload() {
+function galleryRenderThumbs() {
+    const box = document.getElementById('galleryThumbs');
+    const count = document.getElementById('galleryPendingCount');
+    if (!box) return;
+    box.innerHTML = '';
+    galleryPending.forEach((item, idx) => {
+        const cell = document.createElement('div');
+        cell.style.cssText = 'position:relative;width:100px;height:100px;';
+        const img = document.createElement('img');
+        img.src = item.thumb;
+        img.style.cssText = 'width:100px;height:100px;border:1px solid #888;object-fit:contain;background:#fff;';
+        const del = document.createElement('button');
+        del.type = 'button';
+        del.textContent = '×';
+        del.title = '删除该图';
+        del.style.cssText = 'position:absolute;top:0;right:0;width:20px;height:20px;line-height:16px;padding:0;border:0;background:#d32f2f;color:#fff;cursor:pointer;';
+        del.onclick = () => galleryRemovePending(idx);
+        cell.appendChild(img);
+        cell.appendChild(del);
+        box.appendChild(cell);
+    });
+    if (count) count.textContent = String(galleryPending.length);
+}
+
+function galleryRemovePending(idx) {
+    galleryPending.splice(idx, 1);
+    galleryRenderThumbs();
+    addLog(`已删除待上传图，剩余 ${galleryPending.length}/5`);
+}
+
+function galleryClearPending() {
+    if (galleryPending.length === 0) return;
+    if (!confirm('确认清空待上传的图片？')) return;
+    galleryPending = [];
+    galleryRenderThumbs();
+}
+
+/* 批量上传待上传队列；全部写完后把当前位置设为第 1 张并立即刷屏 */
+async function galleryUploadAll() {
     if (!galleryEnsureReady()) return;
     if (galleryBusy) {
         addLog('图库上传进行中，请稍候');
         return;
     }
-    const input = document.getElementById('galleryFiles');
-    const files = input && input.files ? Array.from(input.files) : [];
-    if (files.length === 0) {
-        alert('请先选择图片文件');
-        return;
-    }
-    if (files.length > 5) {
-        alert('最多上传 5 张图片');
+    if (galleryPending.length === 0) {
+        alert('请先选择图片并点「确认生成抖动图」');
         return;
     }
 
     galleryBusy = true;
     updateButtonStatus(true);
+    const total = galleryPending.length;
     try {
-        for (let i = 0; i < files.length; i++) {
-            setStatus(`图库: 转换图片 ${i + 1}/${files.length}`);
-            const data = await galleryFileTo2bpp(files[i]);
-            await GalleryTransfer.uploadImage(i, data, (sent, total) => {
-                setStatus(`图库: 图片 ${i + 1}/${files.length} 块 ${sent}/${total}`);
-            });
-            addLog(`✅ 图库图片 ${i} 已写入（${files[i].name}）`);
+        for (let i = 0; i < total; i++) {
+            setStatus(`图库: 上传第 ${i + 1}/${total} 张`);
+            await GalleryTransfer.uploadImage(i, galleryPending[i].data,
+                (sent, blocks) => {
+                    setStatus(`图库: 第 ${i + 1}/${total} 张 块 ${sent}/${blocks}`);
+                });
+            addLog(`✅ 图库第 ${i + 1} 张（槽 ${i}）已写入`);
         }
+        /* 上传完回到第一张：设备端 SET_CURRENT 会立即刷屏 */
+        setStatus('图库: 上传完成，回到第 1 张');
+        await GalleryTransfer.setCurrent(0);
         await GalleryTransfer.query();
-        setStatus(`图库上传完成，共 ${files.length} 张`);
-        addLog('✅ 图库上传完成');
+        addLog(`✅ 图库上传完成（共 ${total} 张），已显示第 1 张`);
     } catch (e) {
         setStatus('图库上传失败');
         addLog('❌ 图库上传失败: ' + (e && e.message ? e.message : e));
@@ -1280,6 +1529,9 @@ async function connect() {
                 }
                 appVersion = versionData.getUint8(0);
                 addLog(`固件版本: 0x${appVersion.toString(16)}`);
+                if (appVersion < 0x27) {
+                    addLog(`⚠️ 当前固件 0x${appVersion.toString(16)} 不是最新，请 OTA 升级到 0x27（升级后应显示 0x27）`);
+                }
             } catch (e) {
                 appVersion = 0x15;
                 addLog(`❌ 读取固件版本失败: ${e && e.message ? e.message : e}（不影响 OTA 按钮，可继续升级）`);

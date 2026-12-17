@@ -12,6 +12,7 @@
 #include <zephyr/sys/crc.h>
 
 #include "epd/epd_154d.h"
+#include "led/app_led.h"
 #include "protocol/epd_protocol.h"
 
 LOG_MODULE_REGISTER(app_gallery, CONFIG_LOG_DEFAULT_LEVEL);
@@ -52,6 +53,31 @@ static struct gallery_meta meta;
 static uint8_t meta_page;          /* 当前生效的元数据页：0=A 1=B */
 static uint32_t meta_seq;
 static app_gallery_notify_cb notify_cb;
+static app_gallery_changed_cb changed_cb;
+
+/* 最近一次刷图诊断，通过 0xB2 状态包的两个保留字节回传上位机：
+ * resp[6] = 刷过的图槽号（0xFF 表示尚未刷过）
+ * resp[7] = 错误码绝对值（0 = 成功）
+ */
+#define GALLERY_NO_SHOW 0xFFU
+static uint8_t last_show_index = GALLERY_NO_SHOW;
+static uint8_t last_show_error;
+static void gallery_record_show(uint8_t index, int rc)
+{
+	last_show_index = index;
+	last_show_error = (rc < 0) ? (uint8_t)-rc : 0U;
+	if (rc == 0) {
+		app_led_refresh_flash();
+	}
+}
+
+/* 图库配置/图片发生变化，通知电源层重排轮播定时器 */
+static void gallery_config_changed(void)
+{
+	if (changed_cb != NULL) {
+		changed_cb();
+	}
+}
 
 /* 写图槽状态机（分块写入，非阻塞 BLE 回调） */
 static uint8_t wr_index;
@@ -229,14 +255,19 @@ static void notify_status(void)
 	resp[3] = meta.current;
 	resp[4] = meta.interval;
 	resp[5] = meta.valid_mask;
-	resp[6] = 0U;
-	resp[7] = 0U;
+	resp[6] = last_show_index;
+	resp[7] = last_show_error;
 	notify_cb(resp, sizeof(resp));
 }
 
 void app_gallery_set_notify(app_gallery_notify_cb cb)
 {
 	notify_cb = cb;
+}
+
+void app_gallery_set_changed_cb(app_gallery_changed_cb cb)
+{
+	changed_cb = cb;
 }
 
 int app_gallery_set_mode(uint8_t mode)
@@ -381,6 +412,7 @@ int app_gallery_show_next(void)
 		return rc;
 	}
 	rc = app_gallery_show_image(next);
+	gallery_record_show(next, rc);
 	if (rc < 0) {
 		return rc;
 	}
@@ -407,6 +439,8 @@ bool app_gallery_handle_rx(const uint8_t *packet, size_t length)
 	case APP_GALLERY_CMD_SET_MODE:
 		if (length < 2U || app_gallery_set_mode(packet[1]) < 0) {
 			LOG_WRN("gallery: bad set mode");
+		} else {
+			gallery_config_changed();
 		}
 		notify_status();
 		break;
@@ -414,6 +448,8 @@ bool app_gallery_handle_rx(const uint8_t *packet, size_t length)
 	case APP_GALLERY_CMD_SET_INTERVAL:
 		if (length < 2U || app_gallery_set_interval(packet[1]) < 0) {
 			LOG_WRN("gallery: bad set interval");
+		} else {
+			gallery_config_changed();
 		}
 		notify_status();
 		break;
@@ -421,6 +457,16 @@ bool app_gallery_handle_rx(const uint8_t *packet, size_t length)
 	case APP_GALLERY_CMD_SET_CURRENT:
 		if (length < 2U || app_gallery_set_current(packet[1]) < 0) {
 			LOG_WRN("gallery: bad set current");
+		} else {
+			/* 跳转后立即把该图刷到屏幕上 */
+			int rc = app_gallery_show_image(packet[1]);
+
+			gallery_record_show(packet[1], rc);
+			if (rc < 0) {
+				LOG_ERR("gallery: jump show image %u failed: %d",
+					packet[1], rc);
+			}
+			gallery_config_changed();
 		}
 		notify_status();
 		break;
@@ -467,8 +513,13 @@ bool app_gallery_handle_rx(const uint8_t *packet, size_t length)
 	case APP_GALLERY_CMD_WRITE_END: {
 		uint8_t index = (length >= 2U) ? packet[1] : 0U;
 
+		/* 图库按整组上传：每写完一张只保存元数据、重排轮播计时，
+		 * 不刷屏；整组传完后由上位机发 SET_CURRENT(0) 刷第 1 张。
+		 * 跳转（SET_CURRENT）仍会立即刷对应图。 */
 		if (gallery_commit(index) < 0) {
 			LOG_WRN("gallery: commit failed");
+		} else {
+			gallery_config_changed();
 		}
 		notify_status();
 		break;
@@ -486,6 +537,7 @@ bool app_gallery_handle_rx(const uint8_t *packet, size_t length)
 		wr_active = false;
 		(void)meta_save();
 		LOG_INF("gallery: erased all");
+		gallery_config_changed();
 		notify_status();
 		break;
 	}
